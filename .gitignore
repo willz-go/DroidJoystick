@@ -1,0 +1,88 @@
+# -----------------------------
+# Gradle
+# -----------------------------
+.gradle/
+build/
+*/build/
+gradle-app.setting
+!gradle/wrapper/gradle-wrapper.jar
+
+# -----------------------------
+# Android & Android Studio
+# -----------------------------
+# Built application files
+*.apk
+*.ap_
+*.aab
+
+# Files for the ART/Dalvik VM
+*.dex
+
+# Java/Kotlin class files
+*.class
+
+# Generated build directories
+bin/
+gen/
+out/
+
+# Local configuration file (SDK path, NDK path, etc.)
+local.properties
+
+# Android Studio captures folder (profiling data)
+captures/
+
+# Android Studio Navigation editor temp files
+.navigation/
+
+# External native build folders
+.externalNativeBuild/
+.cxx/
+
+# NDK
+obj/
+
+# -----------------------------
+# IntelliJ IDEA (Android Studio)
+# -----------------------------
+*.iml
+.idea/
+.idea/workspace.xml
+.idea/tasks.xml
+.idea/gradle.xml
+.idea/assetWizardSettings.xml
+.idea/dictionaries
+.idea/libraries
+# Spring Boot/general IDE temp files
+.idea/caches
+.idea/modules.xml
+
+# -----------------------------
+# Keystore files
+# -----------------------------
+# It is highly recommended to NOT commit your release keystores or passwords.
+*.jks
+*.keystore
+keystore.properties
+
+# -----------------------------
+# OS Specific
+# -----------------------------
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Windows
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# -----------------------------
+# Kotlin Specific (Optional)
+# -----------------------------
+# If you are using Kotlin Multiplatform or specific Kotlin scripting, 
+# you might want to ignore certain cache folders.
+.kotlin/
+
+./vscode
