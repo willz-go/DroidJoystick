@@ -1,6 +1,6 @@
 plugins {
-    id("com.android.application")
-    id("org.jetbrains.kotlin.android")
+    id("com.android.application") version "8.3.2"
+    id("org.jetbrains.kotlin.android") version "1.9.24"
 }
 
 android {
@@ -26,6 +26,9 @@ android {
 }
 
 dependencies {
+
+    // Force Gradle and the Linter to use the specific local stdlib, ignoring SDKMAN!
+    implementation("org.jetbrains.kotlin:kotlin-stdlib:1.9.24")
     // Kotlin Coroutines for our background UDP networking
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
     implementation("androidx.core:core-ktx:1.12.0")
