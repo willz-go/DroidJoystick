@@ -20,6 +20,9 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
+import android.widget.EditText
+import android.app.AlertDialog
+import android.text.InputType
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -66,6 +69,10 @@ class MainActivity : Activity(), SensorEventListener {
     private var posX = 0f
     private var posY = 0f
     private var posZ = 0f
+
+    // UDP Server configuration
+    private var server_ip = ""
+    private var server_port = 0
 
     // Multiplier (-1.0 to 1.0) indicating how far the thumbstick is pushed
     private var currentZSpeedMultiplier = 0f 
@@ -221,6 +228,39 @@ class MainActivity : Activity(), SensorEventListener {
             updateUI()
         }
 
+        val setServerButton = createStyledButton("Set Server") {
+            val dialogLayout = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(24), dp(8), dp(24), dp(8))
+            }
+
+            val ipInput = EditText(this@MainActivity).apply {
+                hint = "IP Address (e.g., 192.168.1.100)"
+                setText(server_ip)
+            }
+
+            val portInput = EditText(this@MainActivity).apply {
+                hint = "Port (e.g., 4242)"
+                inputType = InputType.TYPE_CLASS_NUMBER
+                setText(if (server_port == 0) "" else server_port.toString())
+            }
+
+            dialogLayout.addView(ipInput)
+            dialogLayout.addView(portInput)
+
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle("Target Server Setup")
+                .setView(dialogLayout)
+                .setPositiveButton("Save") { _, _ ->
+                    server_ip = ipInput.text.toString().trim()
+                    server_port = portInput.text.toString().toIntOrNull() ?: 0
+                    updateStatusText()
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+
+        buttonLayout.addView(setServerButton)
         buttonLayout.addView(resetRotationButton)
         buttonLayout.addView(resetPositionButton)
 
@@ -269,12 +309,25 @@ class MainActivity : Activity(), SensorEventListener {
         sensorManager = getSystemService(SENSOR_SERVICE) as SensorManager
         rotationSensor = sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
         
-        if (rotationSensor == null) {
-            statusTextView.text = "ERROR: REQUIRED SENSORS MISSING!"
+        updateStatusText()
+    }
+
+    private fun updateStatusText() {
+        val baseText = if (rotationSensor == null) {
             statusTextView.setTextColor(Color.parseColor("#F44336")) // Error Red
+            "ERROR: REQUIRED SENSORS MISSING!"
         } else {
-            statusTextView.text = "STATUS: SENSORS ACTIVE"
+            statusTextView.setTextColor(Color.parseColor("#4CAF50")) // Success Green
+            "STATUS: SENSORS ACTIVE"
         }
+        
+        val serverText = if (server_ip.isNotEmpty() && server_port > 0) {
+            " | Server: $server_ip:$server_port"
+        } else {
+            " | Server: Not Set"
+        }
+        
+        statusTextView.text = baseText + serverText
     }
 
     private val positionUpdater = object : Runnable {
