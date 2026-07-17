@@ -6,23 +6,25 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONArray
 import org.json.JSONObject
 
-/**
- * The base Data Model for all UI components.
- * Pure data class - contains absolutely no Android View or Compose drawing logic.
- */
+// ==========================================
+// 1. DATA MODELS
+// ==========================================
+
 abstract class ControlButton(
     val id: String,
     val type: String,
@@ -31,10 +33,6 @@ abstract class ControlButton(
     var rowSpan: Int = 1,
     var colSpan: Int = 1
 ) {
-    /**
-     * Serializes the base properties to a JSONObject.
-     * Subclasses will override this, call super.configToJson(), and append their specific data.
-     */
     open fun configToJson(): JSONObject {
         val json = JSONObject()
         json.put("id", id)
@@ -47,114 +45,85 @@ abstract class ControlButton(
     }
 }
 
-/**
- * A dummy placeholder representing an empty grid cell.
- */
-class PlaceholderButton(id: String, row: Int, col: Int) : 
-    ControlButton(id, "placeholder", row, col)
+class PlaceholderButton(id: String, row: Int, col: Int) : ControlButton(id, "placeholder", row, col)
+class SwitchButton(id: String, row: Int, col: Int) : ControlButton(id, "switch", row, col)
+class ThreewaySwitch(id: String, row: Int, col: Int) : ControlButton(id, "threeway_switch", row, col)
+class Thumbstick(id: String, row: Int, col: Int) : ControlButton(id, "thumbstick", row, col, rowSpan = 2, colSpan = 2)
 
-/**
- * Standard toggle switch (ON/OFF).
- */
-class SwitchButton(id: String, row: Int, col: Int, var initialState: Boolean = false) : 
-    ControlButton(id, "switch", row, col) {
-    override fun configToJson(): JSONObject {
-        return super.configToJson().apply {
-            put("initialState", initialState)
-        }
+enum class Orientation { HORIZONTAL, VERTICAL }
+
+class Slider(
+    id: String, 
+    row: Int, 
+    col: Int, 
+    val size: Int, 
+    val orientation: Orientation = Orientation.HORIZONTAL,
+    val min: Float = -100f,
+    val max: Float = 100f
+) : ControlButton(
+    id, "slider", row, col,
+    rowSpan = if (orientation == Orientation.VERTICAL) size else 1,
+    colSpan = if (orientation == Orientation.VERTICAL) 1 else size
+) {
+    var currentValue by mutableFloatStateOf(0f)
+
+    override fun configToJson(): JSONObject = super.configToJson().apply {
+        put("orientation", orientation.name)
+        put("size", size)
     }
 }
 
-/**
- * Three-way toggle switch (e.g., -1, 0, 1 for flaps or landing gear).
- */
-class ThreewaySwitch(id: String, row: Int, col: Int, var defaultPosition: Int = 0) : 
-    ControlButton(id, "threeway_switch", row, col) {
-    override fun configToJson(): JSONObject {
-        return super.configToJson().apply {
-            put("defaultPosition", defaultPosition)
-        }
-    }
-}
+// ==========================================
+// 2. UI MANAGER
+// ==========================================
 
-/**
- * Analog slider (e.g., Throttle). Often needs to span multiple rows or columns.
- */
-class Slider(id: String, row: Int, col: Int, rowSpan: Int, colSpan: Int) : 
-    ControlButton(id, "slider", row, col, rowSpan, colSpan)
-
-/**
- * 2-Axis thumbstick. Needs a larger area to be usable (e.g., 2x2 or 3x3 span).
- */
-class Thumbstick(id: String, row: Int, col: Int, rowSpan: Int, colSpan: Int) : 
-    ControlButton(id, "thumbstick", row, col, rowSpan, colSpan)
-
-
-/**
- * UIManager acts as the "Brain" of the UI.
- * It holds the list of controls and handles the logic for exporting profiles.
- */
 class UIManager {
-    // mutableStateListOf tells Compose to automatically redraw the UI if we add/remove items here!
     val controls = mutableStateListOf<ControlButton>()
 
-    /**
-     * Populates the grid with 32 placeholders (4 rows x 8 columns).
-     */
     fun initializeEmptyGrid() {
         controls.clear()
+        
+        val manualControls = listOf(
+            Thumbstick("thumb_1", row = 0, col = 0),
+            Slider("throttle_v", row = 0, col = 4, size = 3, orientation = Orientation.VERTICAL),
+            Slider("pitch_h", row = 3, col = 4, size = 3, orientation = Orientation.HORIZONTAL),
+            SwitchButton("fire_btn", row = 1, col = 2),
+            ThreewaySwitch("flap_switch", row = 2, col = 2)
+        )
+        
+        controls.addAll(manualControls)
+
+        fun isOccupied(r: Int, c: Int): Boolean {
+            return controls.any { ctrl ->
+                r >= ctrl.row && r < ctrl.row + ctrl.rowSpan &&
+                c >= ctrl.col && c < ctrl.col + ctrl.colSpan
+            }
+        }
+
         for (r in 0 until 4) {
             for (c in 0 until 8) {
-                // Unique ID based on grid coordinates
-                controls.add(PlaceholderButton("ph_${r}_${c}", r, c))
+                if (!isOccupied(r, c)) {
+                    controls.add(PlaceholderButton("ph_${r}_${c}", r, c))
+                }
             }
         }
     }
-
-    /**
-     * Converts the entire current layout state into a formatted JSON string.
-     */
-    fun exportProfileToJson(): String {
-        val root = JSONObject()
-        val controlsArray = JSONArray()
-        
-        controls.forEach { control ->
-            controlsArray.put(control.configToJson())
-        }
-        
-        root.put("profileName", "Custom Profile 1")
-        root.put("gridRows", 4)
-        root.put("gridCols", 8)
-        root.put("controls", controlsArray)
-        
-        // Return beautifully formatted JSON with an indent of 4 spaces
-        return root.toString(4) 
-    }
 }
 
-/**
- * The main entry point. We define the UI completely in Compose here.
- */
+// ==========================================
+// 3. UI
+// ==========================================
+
 class MainActivity : ComponentActivity() {
     private val uiManager = UIManager()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        
-        // 1. Lock Orientation to Landscape natively
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE
-
-        // 2. Setup initial grid state
         uiManager.initializeEmptyGrid()
-
-        // 3. Render the Declarative UI
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
-                // Surface provides the base background color
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = Color(0xFF121212) // Deep dark gray
-                ) {
+                Surface(modifier = Modifier.fillMaxSize(), color = Color(0xFF121212)) {
                     DashboardScreen(uiManager)
                 }
             }
@@ -162,76 +131,100 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-/**
- * The core Grid Renderer.
- * Instead of dealing with complex LazyGrid spans, we use BoxWithConstraints.
- * This allows us to perfectly calculate the width of 1/8th of the screen 
- * and absolute-position the items based on their row, col, rowSpan, and colSpan!
- */
 @Composable
 fun DashboardScreen(uiManager: UIManager) {
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(8.dp) // Slight padding from screen edges
-    ) {
-        // Calculate exact dimensions for a single 1x1 cell
+    BoxWithConstraints(modifier = Modifier.fillMaxSize().padding(8.dp)) {
         val cellWidth = maxWidth / 8
         val cellHeight = maxHeight / 4
 
-        // Loop through the data models and draw a box for each
         uiManager.controls.forEach { control ->
             Box(
                 modifier = Modifier
-                    // Absolute positioning mathematically mapped to the grid
-                    .offset(
-                        x = cellWidth * control.col, 
-                        y = cellHeight * control.row
-                    )
-                    // Sizing based on span attributes
+                    .offset(x = cellWidth * control.col, y = cellHeight * control.row)
                     .width(cellWidth * control.colSpan)
                     .height(cellHeight * control.rowSpan)
-                    .padding(4.dp) // Gap between cells
+                    .padding(4.dp)
             ) {
-                // Route to the specific UI drawer based on the model type
                 RenderControlItem(control)
             }
         }
     }
 }
 
-/**
- * A routing function that looks at the Data Model and draws the corresponding UI.
- */
 @Composable
 fun RenderControlItem(control: ControlButton) {
-    when (control) {
-        is PlaceholderButton -> {
-            // Draws a dashed outline with "--" text for empty cells
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .border(
-                        width = 1.dp, 
-                        color = Color.DarkGray, 
-                        shape = RoundedCornerShape(8.dp)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF1E1E1E), RoundedCornerShape(8.dp))
+            .border(1.dp, Color.DarkGray, RoundedCornerShape(8.dp))
+            .padding(4.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        when (control) {
+            is Slider -> {
+                if (control.orientation == Orientation.VERTICAL) {
+                    VerticalSlider(
+                        value = control.currentValue,
+                        onValueChange = { control.currentValue = it },
+                        min = control.min,
+                        max = control.max
                     )
-                    .background(Color(0xFF1E1E1E), RoundedCornerShape(8.dp)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "--",
-                    color = Color.Gray,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                } else {
+                    Slider(
+                        value = control.currentValue,
+                        onValueChange = { control.currentValue = it },
+                        valueRange = control.min..control.max,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
+            is Thumbstick -> Text("STICK", color = Color.White)
+            is SwitchButton -> Text("SWITCH", color = Color.White)
+            is ThreewaySwitch -> Text("3-WAY", color = Color.White)
+            else -> Text("--", color = Color.Gray)
         }
+    }
+}
+
+@Composable
+fun VerticalSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    min: Float,
+    max: Float
+) {
+    val range = max - min
+    val fraction = (value - min) / range
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                detectVerticalDragGestures { change, _ ->
+                    change.consume()
+                    // Map drag Y position to value range
+                    val newFraction = (1f - (change.position.y / size.height.toFloat())).coerceIn(0f, 1f)
+                    onValueChange(min + (newFraction * range))
+                }
+            }
+    ) {
+        // Track: Centered in the middle
+        Box(
+            modifier = Modifier
+                .width(8.dp)
+                .fillMaxHeight()
+                .align(Alignment.Center)
+                .background(Color.DarkGray, RoundedCornerShape(4.dp))
+        )
         
-        is SwitchButton -> {
-            // Future implementation: Draw a real Switch UI reading the SwitchButton model
-        }
-        
-        // ... (Other control renderers will be added here later)
+        // Thumb: Aligned TopCenter so our Y-offset moves it down from the top
+        Box(
+            modifier = Modifier
+                .size(24.dp)
+                .align(Alignment.TopCenter) // <--- THIS WAS MISSING
+                .offset(y = (maxHeight - 24.dp) * (1f - fraction))
+                .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
+        )
     }
 }
