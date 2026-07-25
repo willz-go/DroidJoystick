@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -13,7 +14,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
@@ -163,21 +163,13 @@ fun RenderControlItem(control: ControlButton) {
     ) {
         when (control) {
             is Slider -> {
-                if (control.orientation == Orientation.VERTICAL) {
-                    VerticalSlider(
-                        value = control.currentValue,
-                        onValueChange = { control.currentValue = it },
-                        min = control.min,
-                        max = control.max
-                    )
-                } else {
-                    Slider(
-                        value = control.currentValue,
-                        onValueChange = { control.currentValue = it },
-                        valueRange = control.min..control.max,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
+                CustomSlider(
+                    value = control.currentValue,
+                    onValueChange = { control.currentValue = it },
+                    min = control.min,
+                    max = control.max,
+                    orientation = control.orientation
+                )
             }
             is Thumbstick -> Text("STICK", color = Color.White)
             is SwitchButton -> Text("SWITCH", color = Color.White)
@@ -188,11 +180,12 @@ fun RenderControlItem(control: ControlButton) {
 }
 
 @Composable
-fun VerticalSlider(
+fun CustomSlider(
     value: Float,
     onValueChange: (Float) -> Unit,
     min: Float,
-    max: Float
+    max: Float,
+    orientation: Orientation
 ) {
     val range = max - min
     val fraction = (value - min) / range
@@ -200,31 +193,39 @@ fun VerticalSlider(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(Unit) {
-                detectVerticalDragGestures { change, _ ->
-                    change.consume()
-                    // Map drag Y position to value range
-                    val newFraction = (1f - (change.position.y / size.height.toFloat())).coerceIn(0f, 1f)
-                    onValueChange(min + (newFraction * range))
+            .pointerInput(orientation) {
+                if (orientation == Orientation.VERTICAL) {
+                    detectVerticalDragGestures { change, _ ->
+                        change.consume()
+                        val newFraction = (1f - (change.position.y / size.height.toFloat())).coerceIn(0f, 1f)
+                        onValueChange(min + (newFraction * range))
+                    }
+                } else {
+                    detectHorizontalDragGestures { change, _ ->
+                        change.consume()
+                        val newFraction = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                        onValueChange(min + (newFraction * range))
+                    }
                 }
             }
     ) {
-        // Track: Centered in the middle
-        Box(
-            modifier = Modifier
-                .width(8.dp)
-                .fillMaxHeight()
-                .align(Alignment.Center)
-                .background(Color.DarkGray, RoundedCornerShape(4.dp))
+        val thumbSize = 24.dp
+        val trackSize = 8.dp
+
+        // Value Indicator
+        Text(
+            text = value.toInt().toString(),
+            modifier = Modifier.align(Alignment.BottomStart).padding(2.dp),
+            fontSize = 8.sp,
+            color = Color.White.copy(alpha = 0.6f)
         )
-        
-        // Thumb: Aligned TopCenter so our Y-offset moves it down from the top
-        Box(
-            modifier = Modifier
-                .size(24.dp)
-                .align(Alignment.TopCenter) // <--- THIS WAS MISSING
-                .offset(y = (maxHeight - 24.dp) * (1f - fraction))
-                .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
-        )
+
+        if (orientation == Orientation.VERTICAL) {
+            Box(modifier = Modifier.width(trackSize).fillMaxHeight().align(Alignment.Center).background(Color.DarkGray, RoundedCornerShape(4.dp)))
+            Box(modifier = Modifier.size(thumbSize).align(Alignment.TopCenter).offset(y = (maxHeight - thumbSize) * (1f - fraction)).background(MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp)))
+        } else {
+            Box(modifier = Modifier.height(trackSize).fillMaxWidth().align(Alignment.Center).background(Color.DarkGray, RoundedCornerShape(4.dp)))
+            Box(modifier = Modifier.size(thumbSize).align(Alignment.CenterStart).offset(x = (maxWidth - thumbSize) * fraction).background(MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp)))
+        }
     }
 }
