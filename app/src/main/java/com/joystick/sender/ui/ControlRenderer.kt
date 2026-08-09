@@ -11,11 +11,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.joystick.sender.model.ControlButton
+import com.joystick.sender.model.RegularButton
 import com.joystick.sender.model.Slider
 import com.joystick.sender.model.SwitchButton
 import com.joystick.sender.model.ThreewaySwitch
 import com.joystick.sender.model.Thumbstick
 import com.joystick.sender.ui.controls.CustomPlaceholder
+import com.joystick.sender.ui.controls.CustomRegularButton
 import com.joystick.sender.ui.controls.CustomSlider
 import com.joystick.sender.ui.controls.CustomSwitch
 import com.joystick.sender.ui.controls.CustomThreewaySwitch
@@ -52,8 +54,10 @@ fun RenderControlItem(control: ControlButton) {
                 orientation = control.orientation
             )
 
+            // Discrete controls own their own state, so they just take the model.
             is SwitchButton -> CustomSwitch(control)
             is ThreewaySwitch -> CustomThreewaySwitch(control)
+            is RegularButton -> CustomRegularButton(control)
 
             // PlaceholderButton and any future unmapped type land here.
             else -> CustomPlaceholder()

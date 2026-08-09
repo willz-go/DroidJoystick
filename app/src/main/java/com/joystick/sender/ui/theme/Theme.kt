@@ -27,6 +27,15 @@ object AppColors {
     /** The moving part of the thumbstick. */
     val Thumb = Color.Cyan
 
+    /** A discrete control that is currently engaged: switch on, button held, lever off-centre. */
+    val Active = Color.Cyan
+
+    /** A discrete control at rest. Deliberately dimmer than [Track] so the knob still reads. */
+    val Inactive = Color(0xFF757575)
+
+    /** Detent marks showing where a lever can come to rest. */
+    val Detent = Color(0xFF4A4A4A)
+
     /** Label text on implemented controls. */
     val Label = Color.White
 

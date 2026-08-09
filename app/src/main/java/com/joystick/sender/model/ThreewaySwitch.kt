@@ -1,10 +1,25 @@
 package com.joystick.sender.model
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+
 /**
- * A three-position switch (e.g. flaps up / neutral / down) occupying a single grid cell.
+ * A three-position latching lever occupying a single grid cell — e.g. flaps up / neutral /
+ * down. It **latches**: the position is kept when the finger lifts.
  *
- * NOT IMPLEMENTED YET: the model carries no state field and the UI draws a static "3-WAY"
- * label. To finish it, add a position field (-1 / 0 / +1, or a small enum) here and
- * implement the tap/drag interaction in `ui/controls/ThreewaySwitchControl.kt`.
+ * North emits `+1`, neutral emits `0`, south emits `-1`. Default is neutral.
+ *
+ * Unlike [SwitchButton] this cannot be represented by a boolean, so it stores a
+ * [SwitchPosition] and reads the emitted number straight off the enum.
  */
-class ThreewaySwitch(id: String, row: Int, col: Int) : ControlButton(id, "threeway_switch", row, col)
+class ThreewaySwitch(id: String, row: Int, col: Int) :
+    ControlButton(id, "threeway_switch", row, col) {
+
+    /** Where the lever currently sits. Compose state, so moving it redraws the tile. */
+    var position by mutableStateOf(SwitchPosition.NEUTRAL)
+
+    /** The number this control puts on the wire: +1 north, 0 neutral, -1 south. */
+    val value: Int
+        get() = position.value
+}

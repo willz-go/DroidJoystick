@@ -60,8 +60,6 @@ operator flip between the two landscape directions but never into portrait.
 ## 3. Source layout
 
 The whole app previously lived in a single `MainActivity.kt`. It is now split by responsibility.
-**Behaviour is unchanged** — this was a pure move-and-comment refactor, verified by a clean
-`:app:compileDebugKotlin`.
 
 ```
 app/src/main/java/com/joystick/sender/
@@ -70,10 +68,12 @@ app/src/main/java/com/joystick/sender/
 ├── model/                       Control definitions and live values. No Compose UI here.
 │   ├── ControlButton.kt         Abstract base: id, type, grid position + span, configToJson().
 │   ├── Orientation.kt           HORIZONTAL / VERTICAL enum (ours, not Compose's).
+│   ├── SwitchPosition.kt        SOUTH(-1) / NEUTRAL(0) / NORTH(1) lever detents.
 │   ├── Thumbstick.kt            2x2 self-centering 2-axis stick. Holds x, y in pixels.
 │   ├── Slider.kt                Latching 1-axis control. Holds currentValue in min..max.
-│   ├── SwitchButton.kt          2-state switch.        (model is a stub)
-│   ├── ThreewaySwitch.kt        3-position switch.     (model is a stub)
+│   ├── SwitchButton.kt          2-position latching lever. Holds isOn.
+│   ├── ThreewaySwitch.kt        3-position latching lever. Holds a SwitchPosition.
+│   ├── RegularButton.kt         Momentary push button. Holds isPressed.
 │   └── PlaceholderButton.kt     An empty grid cell.
 │
 ├── layout/                      What exists on the dashboard and where.
@@ -84,18 +84,20 @@ app/src/main/java/com/joystick/sender/
     ├── DashboardScreen.kt       The grid: turns (row, col, span) into absolute placement.
     ├── ControlRenderer.kt       Tile chrome + the single model -> composable dispatch `when`.
     ├── theme/Theme.kt           AppColors palette + JoystickTheme (forced dark).
-    └── controls/                One file per widget.
-        ├── ThumbstickControl.kt      implemented
-        ├── SliderControl.kt          implemented
-        ├── SwitchControl.kt          visual stub
-        ├── ThreewaySwitchControl.kt  visual stub
-        └── PlaceholderControl.kt     implemented (draws "--")
+    └── controls/                One file per widget. All implemented.
+        ├── ThumbstickControl.kt
+        ├── SliderControl.kt
+        ├── SwitchControl.kt
+        ├── ThreewaySwitchControl.kt
+        ├── RegularButtonControl.kt
+        └── PlaceholderControl.kt     draws "--"
 ```
 
 The guiding rule: **`model/` never imports UI**, so the same control objects can later be
-serialized, restored from a saved profile, or fed to the network layer untouched. `Thumbstick` and
-`Slider` do import `androidx.compose.runtime` for `mutableFloatStateOf` — that is the observable
-state primitive, not UI, and it is what makes touch updates redraw the screen with no listeners.
+serialized, restored from a saved profile, or fed to the network layer untouched. The control
+models do import `androidx.compose.runtime` for `mutableFloatStateOf` / `mutableStateOf` — that is
+the observable state primitive, not UI, and it is what makes touch updates redraw the screen with
+no listeners.
 
 ---
 
@@ -176,15 +178,19 @@ size, so the layout adapts to any device without breakpoints.
 
 ### The default layout
 
-| id | Type | row, col | Span | Notes |
+| id | Type | row, col | Span | Emits |
 |---|---|---|---|---|
-| `thumb_1` | Thumbstick | 0, 0 | 2x2 | rows 0-1, cols 0-1 |
-| `throttle_v` | Slider, VERTICAL | 0, 4 | 3x1 | rows 0-2, col 4, range -100..100 |
-| `pitch_h` | Slider, HORIZONTAL | 3, 4 | 1x3 | row 3, cols 4-6, range -100..100 |
-| `fire_btn` | SwitchButton | 1, 2 | 1x1 | stub |
-| `flap_switch` | ThreewaySwitch | 2, 2 | 1x1 | stub |
+| `thumb_1` | Thumbstick | 0, 0 | 2x2 | two axes, normalized -100..100 |
+| `throttle_v` | Slider, VERTICAL | 0, 4 | 3x1 | -100..100 (rows 0-2, col 4) |
+| `pitch_h` | Slider, HORIZONTAL | 3, 4 | 1x3 | -100..100 (row 3, cols 4-6) |
+| `fire_btn` | RegularButton | 0, 2 | 1x1 | 1 while held, else 0 |
+| `gear_switch` | SwitchButton | 1, 2 | 1x1 | 1 on / 0 off |
+| `flap_switch` | ThreewaySwitch | 2, 2 | 1x1 | +1 / 0 / -1 |
 
-12 of the 32 cells are occupied; the remaining 20 are auto-filled with placeholders named
+Column 2 deliberately stacks the three discrete controls (button, two-way lever, three-way lever)
+so they read as one bank.
+
+13 of the 32 cells are occupied; the remaining 19 are auto-filled with placeholders named
 `ph_<row>_<col>`. Columns 3 and 7 are entirely free.
 
 ---
@@ -242,22 +248,91 @@ Rendering: an 8.dp rail across the middle plus a 24.dp knob offset along `(lengt
 fraction` (with `1f - fraction` for vertical, since the knob is anchored at the top). Knob colour
 comes from `MaterialTheme.colorScheme.primary`; everything else comes from `AppColors`.
 
+### Two-way switch — `ui/controls/SwitchControl.kt`
+
+A **latching lever**: flip NORTH (up) for on, SOUTH (down) for off. Default is south / off.
+Emits `1` on, `0` off, read off `SwitchButton.value`.
+
+Two ways to operate it, because a lever should feel like a lever but a tile should still be tappable:
+
+- **Flick** — a vertical drag throws the lever that way. Only the *sign* of `dragAmount` matters, so
+  a short flick suffices; unlike a slider you never drag the handle the full distance.
+- **Tap** — anywhere on the tile toggles it.
+
+Rendering: a vertical rail with detent ticks at both ends and a squat rounded handle (30x20.dp) —
+deliberately a different shape from the slider's round knob, so the two don't get confused at a
+glance. The handle lights up (`AppColors.Active`) when on and dims (`AppColors.Inactive`) when off.
+Handle travel is animated via `animateFloatAsState`; **the model updates instantly** and only the
+visual catches up, so an animation in flight never delays what the network layer would read.
+
+### Three-way switch — `ui/controls/ThreewaySwitchControl.kt`
+
+A **latching lever** with three detents: NORTH emits `+1`, NEUTRAL `0`, SOUTH `-1`. Default neutral.
+The position is stored as a `SwitchPosition` enum whose `value` field *is* the emitted number, so
+no code ever translates between "where the lever sits" and "what goes on the wire".
+
+The interaction is **absolute**, not incremental: whichever vertical third of the tile you touch is
+the detent the lever moves to. Tap and drag share the same `positionAt(y, height)` helper, so
+dragging slides the lever through the detents under your finger and a tap jumps straight to one.
+
+> Incremental stepping (each flick moves one detent) was the alternative, and was rejected: a
+> per-frame drag delta would race through all three positions within a single gesture. Absolute
+> mapping also matches how `CustomSlider` reads touch position, keeping the two consistent.
+
+Rendering: same rail-and-handle vocabulary as the two-way switch, with three detent ticks and a
+shorter handle (30x16.dp) to leave room for them. Neutral is dimmed; either committed direction
+lights up. The readout is signed (`+1` / `0` / `-1`) so north and south are distinguishable.
+
+### Push button — `ui/controls/RegularButtonControl.kt`
+
+**Momentary**, the only non-latching discrete control: reads `1` while held, `0` the instant the
+finger lifts. It is to the switches what the thumbstick is to the slider.
+
+The press lifecycle is `detectTapGestures(onPress = ...)`:
+
+```kotlin
+control.isPressed = true
+tryAwaitRelease()          // suspends until release OR cancellation
+control.isPressed = false
+```
+
+`tryAwaitRelease()` returns on a normal lift **and** on a cancelled gesture (the system steals the
+pointer, the finger slides off the tile, the app is backgrounded mid-press). Both outcomes fall
+through to the same line, so there is no code path where the button stays stuck reporting `1` after
+the finger is gone — which matters more here than for any other control, since a jammed fire button
+is a real failure mode rather than a cosmetic glitch.
+
+Rendering: an arcade-style round face sized to the shorter side of the tile, so it stays circular in
+any cell shape. Lights up while held.
+
+### Shared conventions across the discrete controls
+
+- Each model exposes a read-only `value: Int` that is exactly what will go on the wire. The UI reads
+  it for the on-screen readout, so display and transmission can never drift apart.
+- The whole tile is the touch target, not just the drawn lever — the drawn widget is narrower than
+  the tile on purpose, but gestures are attached to the full `fillMaxSize()` area.
+- Tap and drag detectors are stacked as two separate `pointerInput` modifiers. They do not fight:
+  `detectTapGestures` bails out as soon as the pointer passes touch slop, which is the exact moment
+  the drag detector takes over and starts consuming events.
+- The readout sits in the bottom-left corner at 8.sp, matching the thumbstick and slider.
+
 ---
 
 ## 6. Not implemented yet
 
 | Item | Current state | What's needed |
 |---|---|---|
-| **SwitchButton** | Model has no state field; UI draws a static `"SWITCH"` label. | Add `var isOn by mutableStateOf(false)`; implement tap-to-toggle + visual on/off state in `SwitchControl.kt`. |
-| **ThreewaySwitch** | Model has no state field; UI draws a static `"3-WAY"` label. | Add a position field (`-1 / 0 / +1` or a small enum); implement a three-detent selector in `ThreewaySwitchControl.kt`. |
 | **UDP transmission** | Nothing. Permissions and the coroutines dependency are in place. | Port from `PoC.bkp` (see §7). |
 | **Sensor / orientation input** | Nothing in the Compose app. | Port from `PoC.bkp`. |
+| **Control labels** | No control carries a display name; tiles show only a numeric readout. | Add a `label` field to `ControlButton` and render it. Matters most for the button and switches, whose function is not visually self-evident. |
 | **Layout persistence / editing** | Layout is hard-coded in `initializeEmptyGrid()`. | `UIManager` is the seam; `configToJson()` is the start of a serialization format. |
 | **Server IP/port configuration UI** | Nothing in the Compose app. | `PoC.bkp` has a working `AlertDialog` version to port. |
 | **State survival** | `UIManager` is a plain Activity field. | Values are lost on configuration change or process death. A `ViewModel` or `rememberSaveable` would fix it if that matters. |
+| **Uniform value access** | Each discrete control exposes its own `value: Int`, but there is no common interface across *all* control types. | Once the packet format is decided, either add an abstract accessor to `ControlButton` or have the network layer dispatch on type. |
 
-Both stub composables already receive their model object as a parameter, so implementing them
-requires no changes to `ControlRenderer.kt` or anything else.
+Every control type now has a working implementation. Adding a *new* one means three steps: a model
+in `model/`, a composable in `ui/controls/`, and one branch in the `when` in `ControlRenderer.kt` —
+`RegularButton` was added exactly that way and touched nothing else except the default layout.
 
 ---
 
@@ -310,6 +385,10 @@ second, different packet format is needed alongside it.
 
 ## 8. Verification
 
-`./gradlew :app:compileDebugKotlin --offline` completes with no errors or warnings after the
-reorganization. All 18 source files compile into the expected package structure, with no leftover
-classes from the previous monolithic `MainActivity`.
+`./gradlew :app:assembleDebug --offline` completes with no errors or warnings, producing
+`app/build/outputs/apk/debug/app-debug.apk`. All 21 source files compile into the expected package
+structure, with no leftover classes from the previous monolithic `MainActivity`.
+
+This is a compile-level check only. The touch behaviour of the three new controls — the flick
+direction on the two-way lever, the third-of-tile mapping on the three-way, and the press/release
+edges on the button — has **not been exercised on a device or emulator**.

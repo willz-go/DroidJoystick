@@ -4,6 +4,7 @@ import androidx.compose.runtime.mutableStateListOf
 import com.joystick.sender.model.ControlButton
 import com.joystick.sender.model.Orientation
 import com.joystick.sender.model.PlaceholderButton
+import com.joystick.sender.model.RegularButton
 import com.joystick.sender.model.Slider
 import com.joystick.sender.model.SwitchButton
 import com.joystick.sender.model.ThreewaySwitch
@@ -42,7 +43,10 @@ class UIManager {
             Thumbstick("thumb_1", row = 0, col = 0),
             Slider("throttle_v", row = 0, col = 4, size = 3, orientation = Orientation.VERTICAL),
             Slider("pitch_h", row = 3, col = 4, size = 3, orientation = Orientation.HORIZONTAL),
-            SwitchButton("fire_btn", row = 1, col = 2),
+            // Column 2 holds the discrete controls, stacked: push button, on/off lever,
+            // three-position lever.
+            RegularButton("fire_btn", row = 0, col = 2),
+            SwitchButton("gear_switch", row = 1, col = 2),
             ThreewaySwitch("flap_switch", row = 2, col = 2)
         )
         controls.addAll(manualControls)

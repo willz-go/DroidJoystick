@@ -1,10 +1,23 @@
 package com.joystick.sender.model
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+
 /**
- * A two-state (on/off) switch occupying a single grid cell.
+ * A two-position latching lever occupying a single grid cell.
  *
- * NOT IMPLEMENTED YET: the model carries no state field and the UI draws a static "SWITCH"
- * label. To finish it, add `var isOn by mutableStateOf(false)` here and implement the
- * toggle in `ui/controls/SwitchControl.kt`.
+ * Flipped NORTH (up) it is on, flipped SOUTH (down) it is off. It **latches**: the position
+ * is kept when the finger lifts. Default is south / off.
+ *
+ * Emits `1` when on and `0` when off — see [value].
  */
-class SwitchButton(id: String, row: Int, col: Int) : ControlButton(id, "switch", row, col)
+class SwitchButton(id: String, row: Int, col: Int) : ControlButton(id, "switch", row, col) {
+
+    /** `true` = lever is north / on. Compose state, so flipping it redraws the tile. */
+    var isOn by mutableStateOf(false)
+
+    /** The number this control puts on the wire: 1 when on, 0 when off. */
+    val value: Int
+        get() = if (isOn) 1 else 0
+}
