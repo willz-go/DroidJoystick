@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -49,25 +50,35 @@ fun DashboardScreen(uiManager: UIManager) {
         val cellWidth = maxWidth / GridSpec.COLS
         val cellHeight = maxHeight / GridSpec.ROWS
 
+        // key() is load-bearing, not decoration. Without it Compose identifies each tile by
+        // its position in the loop, so adding or deleting a control — which reorders the
+        // list — lets a slot be reused for a *different* control. Anything cached in that
+        // slot (a pointerInput handler, an animation) would then still be wired to the
+        // control that used to live there: dragging one slider moved another. Keying on the
+        // id makes a tile's identity follow its control.
         uiManager.controls.forEach { control ->
-            Box(
-                modifier = Modifier
-                    // Top-left corner of the control's first cell.
-                    .offset(x = cellWidth * control.col, y = cellHeight * control.row)
-                    // Extent, in whole cells.
-                    .width(cellWidth * control.colSpan)
-                    .height(cellHeight * control.rowSpan)
-                    // Gutter between neighbouring tiles.
-                    .padding(4.dp)
-                    // Applied after the padding so the gesture area matches the visible
-                    // tile, and outside RenderControlItem so it sees pointer events before
-                    // the control's own gestures do.
-                    .twoFingerHold(key = control.id) {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        editTarget = control
-                    }
-            ) {
-                RenderControlItem(control)
+            key(control.id) {
+                Box(
+                    modifier = Modifier
+                        // Top-left corner of the control's first cell.
+                        .offset(x = cellWidth * control.col, y = cellHeight * control.row)
+                        // Extent, in whole cells.
+                        .width(cellWidth * control.colSpan)
+                        .height(cellHeight * control.rowSpan)
+                        // Gutter between neighbouring tiles.
+                        .padding(4.dp)
+                        // Applied after the padding so the gesture area matches the visible
+                        // tile, and outside RenderControlItem so it sees pointer events
+                        // before the control's own gestures do. Keyed on the model instance,
+                        // so a control deleted and re-added under the same generated id
+                        // still rebuilds the handler.
+                        .twoFingerHold(key = control) {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            editTarget = control
+                        }
+                ) {
+                    RenderControlItem(control)
+                }
             }
         }
 

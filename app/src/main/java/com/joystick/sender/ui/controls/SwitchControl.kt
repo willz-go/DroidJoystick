@@ -65,10 +65,12 @@ fun CustomSwitch(control: SwitchButton) {
         // Fill the whole tile so the touch target is the tile, not just the thin lever.
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(Unit) {
+            // Keyed on the model, not Unit: if Compose reuses this slot for a different
+            // switch, the handlers must be rebuilt or they would keep driving the old one.
+            .pointerInput(control) {
                 detectTapGestures { control.isOn = !control.isOn }
             }
-            .pointerInput(Unit) {
+            .pointerInput(control) {
                 detectVerticalDragGestures { change, dragAmount ->
                     change.consume()
                     // Negative dy is up the screen, i.e. north.

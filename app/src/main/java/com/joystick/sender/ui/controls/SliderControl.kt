@@ -17,6 +17,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -65,6 +67,15 @@ fun CustomSlider(
     // 0f = bottom/left end of travel, 1f = top/right end. Drives the knob position.
     val fraction = (value - min) / range
 
+    // The gesture block below outlives recomposition — `pointerInput` restarts only when its
+    // key changes, and `orientation` is a poor key because every horizontal slider shares it.
+    // A lambda captured directly inside the block would therefore go stale when Compose reused
+    // this slot for a different slider, and the drag would end up driving the *other* control.
+    // rememberUpdatedState keeps the long-lived block calling the current lambda instead.
+    val onFractionChanged by rememberUpdatedState<(Float) -> Unit> { newFraction ->
+        onValueChange(min + newFraction * (max - min))
+    }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -73,13 +84,13 @@ fun CustomSlider(
                     detectVerticalDragGestures { change, _ ->
                         change.consume()
                         val f = (1f - (change.position.y / size.height.toFloat())).coerceIn(0f, 1f)
-                        onValueChange(min + (f * range))
+                        onFractionChanged(f)
                     }
                 } else {
                     detectHorizontalDragGestures { change, _ ->
                         change.consume()
                         val f = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
-                        onValueChange(min + (f * range))
+                        onFractionChanged(f)
                     }
                 }
             }

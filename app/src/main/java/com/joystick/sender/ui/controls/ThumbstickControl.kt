@@ -50,7 +50,9 @@ fun CustomThumbstick(stick: Thumbstick) {
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(Unit) {
+            // Keyed on the model, not Unit: if Compose reuses this slot for a different
+            // thumbstick, the handler must be rebuilt or it would keep driving the old one.
+            .pointerInput(stick) {
                 detectDragGestures(
                     onDragStart = { },
                     // Spring back to centre when the finger lifts or the gesture is stolen.

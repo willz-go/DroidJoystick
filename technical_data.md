@@ -81,15 +81,21 @@ app/src/main/java/com/joystick/sender/
 │   ├── GridSpec.kt              ROWS = 4, COLS = 8. Single source of truth.
 │   └── UIManager.kt             State holder: owns the control list, add/delete, free-space math.
 │
+├── net/                         Everything about the transmission target.
+│   └── ServerConfig.kt          Globals: server_ip, server_port. Nothing reads them yet.
+│
 └── ui/
     ├── DashboardScreen.kt       The grid: turns (row, col, span) into absolute placement.
     ├── ControlRenderer.kt       Tile chrome + the single model -> composable dispatch `when`.
+    ├── OptionsButton.kt         The "..." overlay in the top-right corner + its dialog state.
     ├── theme/Theme.kt           AppColors palette + JoystickTheme (forced dark).
     ├── gestures/
     │   └── EditGesture.kt       Modifier.twoFingerHold — the "edit this tile" gesture.
     ├── dialogs/
     │   ├── EditControlDialog.kt   Delete / (disabled) reconfigure, for a real control.
-    │   └── AddControlDialog.kt    Type + size picker, for an empty cell.
+    │   ├── AddControlDialog.kt    Type + size picker, for an empty cell.
+    │   ├── OptionsMenuDialog.kt   The app menu; only server config is enabled.
+    │   └── ServerConfigDialog.kt  IP + port entry, writes the net/ globals.
     └── controls/                One file per widget. All implemented.
         ├── ThumbstickControl.kt
         ├── SliderControl.kt
@@ -125,7 +131,7 @@ UIManager.controls  ──read──>  DashboardScreen  ──dispatch──>  R
 ```
 
 There is no ViewModel and no repository. `UIManager` is held by the Activity as a plain field, so it
-survives recomposition (but **not** a configuration change or process death — see §7). Control
+survives recomposition (but **not** a configuration change or process death — see §8). Control
 values are read directly off the model objects by the composables. The only coroutine work is
 inside gesture and animation scopes, which Compose owns; nothing runs in the background.
 
@@ -199,6 +205,33 @@ so they read as one bank.
 
 13 of the 32 cells are occupied; the remaining 19 are auto-filled with placeholders named
 `ph_<row>_<col>`. Columns 3 and 7 are entirely free.
+
+### Composition identity — why `key()` is load-bearing
+
+This one caused a real bug, so it is worth stating as an invariant rather than a detail.
+
+By default Compose identifies a composable by its **call-site position**, so in
+`controls.forEach { … }` a tile is identified by its *index in the list*. But the list order is not
+stable: `addControl` and `deleteControl` remove and append entries, so index 7 can be a slider one
+moment and a placeholder the next. When a slot is reused for a different control, everything cached
+in that slot is reused too — including `pointerInput`'s suspend block, which only restarts when its
+**key** changes.
+
+The symptom was dragging one slider moving a different one. `CustomSlider` keyed its
+`pointerInput` on `orientation`, which every horizontal slider shares, so the key never changed on
+reuse and the block went on calling the `onValueChange` lambda it had captured for the *previous*
+slider. Every other control had the same latent defect via `pointerInput(Unit)`.
+
+Three rules now hold, each closing a different hole:
+
+| Rule | Where | Closes |
+|---|---|---|
+| Wrap each tile in `key(control.id)` | `DashboardScreen` | Slot reuse across *different* controls. This is the root fix. |
+| Key `pointerInput` on the **model instance**, never `Unit` or a shared enum | every control, and `twoFingerHold` | A control deleted and re-added under the same generated id — same key, new object. |
+| Wrap callbacks a long-lived gesture block captures in `rememberUpdatedState` | `CustomSlider` | Stale lambdas in general; the only control whose callback is hoisted rather than read off the model. |
+
+The general lesson for anything added later: **a gesture handler must never capture a control
+identity that its `pointerInput` key does not also track.**
 
 ---
 
@@ -412,17 +445,67 @@ so it must not change if a control is ever moved.
 
 ---
 
-## 7. Not implemented yet
+## 7. The options menu and server configuration
+
+### The "..." overlay — `ui/OptionsButton.kt`
+
+A small semi-transparent button pinned to the **top-right corner of the screen**, painted over
+whatever control occupies that cell. It is emitted *after* `DashboardScreen` inside a `Box` in
+`MainActivity`, which puts it last in the parent — so it both paints on top and wins the hit test
+against the tile underneath, rather than competing with that tile's own gestures.
+
+It owns which overlay dialog is open via a private `OpenDialog` enum, so the menu and the server
+form **swap** rather than stacking.
+
+### The menu — `ui/dialogs/OptionsMenuDialog.kt`
+
+| Entry | State |
+|---|---|
+| Server configuration | **enabled** |
+| Connect to server | disabled |
+| App configuration | disabled |
+| Profile management | disabled |
+
+Disabled entries are dimmed and shown with "Not implemented yet" rather than hidden, so the menu's
+intended shape is visible and entries do not shuffle around as they get built.
+
+### Server configuration — `ui/dialogs/ServerConfigDialog.kt` and `net/ServerConfig.kt`
+
+Two globals hold the transmission target:
+
+```kotlin
+var server_ip   by mutableStateOf("")   // empty until configured
+var server_port by mutableIntStateOf(0) // 0 means "not configured"
+```
+
+They are named to match `PoC.bkp` on purpose, so the working networking code there can be ported
+with its references intact. They are Compose state rather than plain fields, so any future status
+line or connection indicator updates the moment they change. **Nothing reads them yet.**
+
+The dialog holds edits in local state and commits only on Save, so cancelling leaves the current
+configuration untouched; the fields are seeded from the globals, making it an edit form rather than
+a blank one on second use. Validation is deliberately shallow — the port must parse into 1..65535
+and the host must be non-blank. The address is **not resolved** here: that needs a network round
+trip and belongs to the connect step, not to typing a value into a box.
+
+Being globals, both values are lost when the process dies. Persisting them is part of the settings
+work still to come.
+
+---
+
+## 8. Not implemented yet
 
 | Item | Current state | What's needed |
 |---|---|---|
-| **UDP transmission** | Nothing. Permissions and the coroutines dependency are in place. | Port from `PoC.bkp` (see §8). |
+| **UDP transmission** | Nothing. Permissions and the coroutines dependency are in place. | Port from `PoC.bkp` (see §9). |
 | **Sensor / orientation input** | Nothing in the Compose app. | Port from `PoC.bkp`. |
 | **Control labels** | No control carries a display name; tiles show only a numeric readout. | Add a `label` field to `ControlButton` and render it. Matters most for the button and switches, whose function is not visually self-evident. |
 | **Reconfiguring a control** | The "Change configuration" action exists in the edit dialog but is disabled. | Decide what is editable per type (slider range and length, ids, labels) and reuse `AddControlDialog`'s size logic. |
 | **Moving a control** | Not possible; a control can only be deleted and re-added elsewhere. | Drag-to-move, reusing `canPlace` — but note the id must follow the control, since the receiver keys on it. |
 | **Layout persistence** | Layout edits are lost on restart; `initializeEmptyGrid()` always rebuilds the default. | `configToJson()` is the start of a serialization format; `UIManager` is the seam for loading one back. |
-| **Server IP/port configuration UI** | Nothing in the Compose app. | `PoC.bkp` has a working `AlertDialog` version to port. |
+| **Connect to server** | Menu entry exists but is disabled. `server_ip` / `server_port` are captured but nothing reads them. | Open the `DatagramSocket` and resolve the address on a background executor, as `PoC.bkp` does, and surface the result. |
+| **App configuration / profile management** | Menu entries exist but are disabled. | Undefined — no decision yet on what either covers. |
+| **Settings persistence** | `server_ip` / `server_port` are process-lifetime globals. | Back them with `SharedPreferences` or DataStore so the target survives a restart. |
 | **State survival** | `UIManager` is a plain Activity field. | Layout edits and control values are lost on configuration change or process death. A `ViewModel` or `rememberSaveable` would fix it if that matters. |
 | **Uniform value access** | Each discrete control exposes its own `value: Int`, but there is no common interface across *all* control types. | Once the packet format is decided, either add an abstract accessor to `ControlButton` or have the network layer dispatch on type. |
 
@@ -432,7 +515,7 @@ an entry in `ControlType` so it appears in the add dialog.
 
 ---
 
-## 8. The parked proof of concept — `PoC.bkp`
+## 9. The parked proof of concept — `PoC.bkp`
 
 A complete, previously-working **Activity + classic Android Views** implementation (no Compose).
 It is the reference for the networking and sensor work still to come. Key contents:
@@ -479,10 +562,10 @@ second, different packet format is needed alongside it.
 
 ---
 
-## 9. Verification
+## 10. Verification
 
 `./gradlew :app:assembleDebug --offline` completes with no errors or warnings, producing
-`app/build/outputs/apk/debug/app-debug.apk`. All 25 source files compile into the expected package
+`app/build/outputs/apk/debug/app-debug.apk`. All 29 source files compile into the expected package
 structure.
 
 The free-space math was hand-checked against the default layout: 19 free cells, and from the empty
@@ -496,7 +579,12 @@ cell at (0, 5) `maxColSpanAt` = 3 (c5-c7), `maxRowSpanAt(colSpan=1)` = 3 (r0-r2,
   press/release edges);
 - the two-finger hold — in particular whether consuming on `PointerEventPass.Initial` really does
   cancel the underlying control's in-flight gesture in every case;
-- how the dialogs lay out in landscape on a real screen.
+- how the dialogs lay out in landscape on a real screen, and whether the IME covers the server
+  configuration fields;
+- **the cross-linked slider fix.** The cause was identified by reading the code, not by reproducing
+  the fault under a debugger, so confirming it on the device is the real test: two horizontal
+  sliders in the same row should now move independently, and should stay independent after adding
+  and deleting other controls (which is what reorders the list and triggers slot reuse).
 
 There are no unit tests; the module declares only `androidTestImplementation` and has no test source
 set, so `UIManager`'s placement logic is not covered by anything automated.

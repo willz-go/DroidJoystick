@@ -4,11 +4,14 @@ import android.content.pm.ActivityInfo
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import com.joystick.sender.layout.UIManager
 import com.joystick.sender.ui.DashboardScreen
+import com.joystick.sender.ui.OptionsButton
 import com.joystick.sender.ui.theme.AppColors
 import com.joystick.sender.ui.theme.JoystickTheme
 
@@ -46,7 +49,12 @@ class MainActivity : ComponentActivity() {
         setContent {
             JoystickTheme {
                 Surface(modifier = Modifier.fillMaxSize(), color = AppColors.Background) {
-                    DashboardScreen(uiManager)
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        DashboardScreen(uiManager)
+                        // Emitted after the dashboard so it paints on top of the top-right
+                        // tile and wins the hit test against it.
+                        OptionsButton(modifier = Modifier.align(Alignment.TopEnd))
+                    }
                 }
             }
         }

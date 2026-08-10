@@ -41,7 +41,9 @@ fun CustomRegularButton(control: RegularButton) {
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(Unit) {
+            // Keyed on the model, not Unit: if Compose reuses this slot for a different
+            // button, the handler must be rebuilt or it would keep driving the old one.
+            .pointerInput(control) {
                 detectTapGestures(
                     onPress = {
                         control.isPressed = true

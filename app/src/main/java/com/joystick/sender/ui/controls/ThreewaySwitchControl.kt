@@ -63,12 +63,14 @@ fun CustomThreewaySwitch(control: ThreewaySwitch) {
         // Fill the whole tile so the touch target is the tile, not just the thin lever.
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(Unit) {
+            // Keyed on the model, not Unit: if Compose reuses this slot for a different
+            // switch, the handlers must be rebuilt or they would keep driving the old one.
+            .pointerInput(control) {
                 detectTapGestures { offset ->
                     control.position = positionAt(offset.y, size.height.toFloat())
                 }
             }
-            .pointerInput(Unit) {
+            .pointerInput(control) {
                 detectVerticalDragGestures { change, _ ->
                     change.consume()
                     control.position = positionAt(change.position.y, size.height.toFloat())
