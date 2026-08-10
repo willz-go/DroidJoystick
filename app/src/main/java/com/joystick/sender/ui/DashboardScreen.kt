@@ -8,10 +8,21 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import com.joystick.sender.layout.GridSpec
 import com.joystick.sender.layout.UIManager
+import com.joystick.sender.model.ControlButton
+import com.joystick.sender.model.PlaceholderButton
+import com.joystick.sender.ui.dialogs.AddControlDialog
+import com.joystick.sender.ui.dialogs.EditControlDialog
+import com.joystick.sender.ui.gestures.twoFingerHold
 
 /**
  * The whole screen: a fixed [GridSpec.ROWS] x [GridSpec.COLS] grid of control tiles.
@@ -22,11 +33,17 @@ import com.joystick.sender.layout.UIManager
  * That choice is deliberate: controls overlap multiple cells (a 2x2 thumbstick, a 3-cell
  * slider), and absolute placement handles that with no nesting or measurement passes.
  *
- * Because [UIManager.controls] is a Compose snapshot list, adding or moving a control here
- * would recompose automatically.
+ * Because [UIManager.controls] is a Compose snapshot list, adding or deleting a control
+ * through the edit dialogs redraws the grid automatically.
  */
 @Composable
 fun DashboardScreen(uiManager: UIManager) {
+    // Which tile the user is editing, or null when no dialog is open. This is transient UI
+    // state, not layout, so it lives here rather than in UIManager — a dialog left open
+    // across a config change is not worth preserving.
+    var editTarget by remember { mutableStateOf<ControlButton?>(null) }
+    val haptics = LocalHapticFeedback.current
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize().padding(8.dp)) {
         // Cell size is derived from the actual screen, so the layout adapts to any device.
         val cellWidth = maxWidth / GridSpec.COLS
@@ -42,9 +59,37 @@ fun DashboardScreen(uiManager: UIManager) {
                     .height(cellHeight * control.rowSpan)
                     // Gutter between neighbouring tiles.
                     .padding(4.dp)
+                    // Applied after the padding so the gesture area matches the visible
+                    // tile, and outside RenderControlItem so it sees pointer events before
+                    // the control's own gestures do.
+                    .twoFingerHold(key = control.id) {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        editTarget = control
+                    }
             ) {
                 RenderControlItem(control)
             }
+        }
+
+        // An empty cell offers "add", anything else offers "delete". Dialogs render in their
+        // own window, so emitting them inside the grid does not affect its layout.
+        when (val target = editTarget) {
+            null -> Unit
+
+            is PlaceholderButton -> AddControlDialog(
+                uiManager = uiManager,
+                anchor = target,
+                onDismiss = { editTarget = null }
+            )
+
+            else -> EditControlDialog(
+                control = target,
+                onDelete = {
+                    uiManager.deleteControl(target)
+                    editTarget = null
+                },
+                onDismiss = { editTarget = null }
+            )
         }
     }
 }

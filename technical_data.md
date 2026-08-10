@@ -69,6 +69,7 @@ app/src/main/java/com/joystick/sender/
 │   ├── ControlButton.kt         Abstract base: id, type, grid position + span, configToJson().
 │   ├── Orientation.kt           HORIZONTAL / VERTICAL enum (ours, not Compose's).
 │   ├── SwitchPosition.kt        SOUTH(-1) / NEUTRAL(0) / NORTH(1) lever detents.
+│   ├── ControlType.kt           Catalogue of addable types + how each may be sized.
 │   ├── Thumbstick.kt            2x2 self-centering 2-axis stick. Holds x, y in pixels.
 │   ├── Slider.kt                Latching 1-axis control. Holds currentValue in min..max.
 │   ├── SwitchButton.kt          2-position latching lever. Holds isOn.
@@ -78,12 +79,17 @@ app/src/main/java/com/joystick/sender/
 │
 ├── layout/                      What exists on the dashboard and where.
 │   ├── GridSpec.kt              ROWS = 4, COLS = 8. Single source of truth.
-│   └── UIManager.kt             State holder: builds and owns the list of controls.
+│   └── UIManager.kt             State holder: owns the control list, add/delete, free-space math.
 │
 └── ui/
     ├── DashboardScreen.kt       The grid: turns (row, col, span) into absolute placement.
     ├── ControlRenderer.kt       Tile chrome + the single model -> composable dispatch `when`.
     ├── theme/Theme.kt           AppColors palette + JoystickTheme (forced dark).
+    ├── gestures/
+    │   └── EditGesture.kt       Modifier.twoFingerHold — the "edit this tile" gesture.
+    ├── dialogs/
+    │   ├── EditControlDialog.kt   Delete / (disabled) reconfigure, for a real control.
+    │   └── AddControlDialog.kt    Type + size picker, for an empty cell.
     └── controls/                One file per widget. All implemented.
         ├── ThumbstickControl.kt
         ├── SliderControl.kt
@@ -118,9 +124,10 @@ UIManager.controls  ──read──>  DashboardScreen  ──dispatch──>  R
                                                     (mutableFloatStateOf → auto-recompose)
 ```
 
-There is no ViewModel, no repository, no coroutine. `UIManager` is held by the Activity as a plain
-field, so it survives recomposition (but **not** a configuration change or process death — see
-§7). Control values are read directly off the model objects by the composables.
+There is no ViewModel and no repository. `UIManager` is held by the Activity as a plain field, so it
+survives recomposition (but **not** a configuration change or process death — see §7). Control
+values are read directly off the model objects by the composables. The only coroutine work is
+inside gesture and animation scopes, which Compose owns; nothing runs in the background.
 
 ### The control model
 
@@ -129,7 +136,7 @@ field, so it survives recomposition (but **not** a configuration change or proce
 | Field | Meaning |
 |---|---|
 | `id` | Stable unique name — this is what the PC receiver will identify the axis by. |
-| `type` | Machine-readable tag: `"thumbstick"`, `"slider"`, `"switch"`, `"threeway_switch"`, `"placeholder"`. |
+| `type` | Machine-readable tag: `"thumbstick"`, `"slider"`, `"switch"`, `"threeway_switch"`, `"button"`, `"placeholder"`. |
 | `row`, `col` | Zero-based coordinate of the control's **top-left** cell. |
 | `rowSpan`, `colSpan` | How many cells it covers. Default 1x1. |
 
@@ -318,25 +325,114 @@ any cell shape. Lights up while held.
 
 ---
 
-## 6. Not implemented yet
+## 6. Editing the layout at runtime
 
-| Item | Current state | What's needed |
-|---|---|---|
-| **UDP transmission** | Nothing. Permissions and the coroutines dependency are in place. | Port from `PoC.bkp` (see §7). |
-| **Sensor / orientation input** | Nothing in the Compose app. | Port from `PoC.bkp`. |
-| **Control labels** | No control carries a display name; tiles show only a numeric readout. | Add a `label` field to `ControlButton` and render it. Matters most for the button and switches, whose function is not visually self-evident. |
-| **Layout persistence / editing** | Layout is hard-coded in `initializeEmptyGrid()`. | `UIManager` is the seam; `configToJson()` is the start of a serialization format. |
-| **Server IP/port configuration UI** | Nothing in the Compose app. | `PoC.bkp` has a working `AlertDialog` version to port. |
-| **State survival** | `UIManager` is a plain Activity field. | Values are lost on configuration change or process death. A `ViewModel` or `rememberSaveable` would fix it if that matters. |
-| **Uniform value access** | Each discrete control exposes its own `value: Int`, but there is no common interface across *all* control types. | Once the packet format is decided, either add an abstract accessor to `ControlButton` or have the network layer dispatch on type. |
+The grid can be rearranged on the device: a **two-finger tap-and-hold of ~1 second** on any tile
+opens an edit dialog for it.
 
-Every control type now has a working implementation. Adding a *new* one means three steps: a model
-in `model/`, a composable in `ui/controls/`, and one branch in the `when` in `ControlRenderer.kt` —
-`RegularButton` was added exactly that way and touched nothing else except the default layout.
+### The gesture — `ui/gestures/EditGesture.kt`
+
+`Modifier.twoFingerHold` is attached to the **tile wrapper** in `DashboardScreen`, after the padding
+(so the touch area matches the visible tile) and outside `RenderControlItem` (so it is a *parent* of
+the control's own gesture handlers). It has to coexist with those handlers without either
+interfering with the other, which it does in two ways:
+
+1. **It listens on `PointerEventPass.Initial`.** That pass runs parent-before-child, so this
+   modifier sees every event before the control does and can claim it first.
+2. **It only wakes up on the second finger.** A single finger is a legitimate control input and is
+   passed through untouched. The moment a second lands, the gesture starts *consuming* events — and
+   consumption is what cleans up the interaction already in flight, because every existing detector
+   treats a consumed event as a cancellation. The thumbstick springs back to centre and a held
+   button releases with no extra wiring.
+
+Three phases: idle until two fingers are down → `withTimeoutOrNull(1000)` over a loop that aborts if
+a finger lifts (so *timeout* means success and a *return* means abort) → drain events until the last
+finger leaves, so the release cannot be read as a tap by the control underneath.
+
+Finger movement does not cancel the hold; only lifting does. Two fingers planted on a tile is
+unambiguous, so also demanding they stay still would only make the gesture hard to trigger.
+A `LongPress` haptic fires the instant the hold completes, before the dialog appears.
+
+### Dialog on a real control — `ui/dialogs/EditControlDialog.kt`
+
+Shows the control's type, id and footprint, then two actions:
+
+- **Change configuration** — present but **disabled**, with "Not implemented yet" underneath.
+- **Delete control** — removes it and hands its whole footprint back to placeholders, so a 2x2
+  thumbstick becomes four separate empty cells.
+
+Both actions sit in the dialog body rather than its button slots, because `AlertDialog` provides
+only two slots and Cancel needs one.
+
+### Dialog on an empty cell — `ui/dialogs/AddControlDialog.kt`
+
+The tapped placeholder is the new control's **top-left anchor**; it grows right and down from there.
+On confirm, every placeholder inside the new control's rectangle is removed and the control added.
+
+Sizing is **type-aware** rather than a generic rowSpan/colSpan picker, because spans are not free
+parameters on every type — `Thumbstick` hardcodes 2x2 and `Slider` derives its spans from a length
+plus an orientation. `ControlType.Sizing` encodes the three cases:
+
+| Sizing | Types | What the dialog asks | Offered when |
+|---|---|---|---|
+| `SINGLE_CELL` | switch, 3-way, button | nothing | always (the anchor is free by definition) |
+| `FIXED_2X2` | thumbstick | nothing | a free 2x2 area exists at the anchor |
+| `LENGTH` | slider | orientation + length | ≥2 free cells in a row or column |
+
+Unavailable types are greyed out **with the reason shown** ("Needs a free 2x2 area") rather than
+hidden, so the constraint is visible instead of mysterious.
+
+### The free-space math — `UIManager`
+
+Placeholders count as free space; real controls and the grid edges block. The important subtlety is
+that **width and height trade off against each other** — a region might allow 1x8 or 4x1 but not
+4x8 — so there is no single "maximum size":
+
+- `maxColSpanAt(row, col)` — the run of free cells to the right of the anchor.
+- `maxRowSpanAt(row, col, colSpan)` — the tallest rectangle that is entirely free **at that width**.
+  The caller picks a width first, and the user's chosen height is re-clamped whenever the width
+  changes. In the dialog this is why switching a slider's orientation re-clamps its length rather
+  than silently keeping a length that no longer fits.
+
+### The covering invariant
+
+Every cell of the grid is covered by exactly one control: real controls cover their whole span, and
+every unclaimed cell holds its own 1x1 `PlaceholderButton`. `initializeEmptyGrid`, `addControl` and
+`deleteControl` all preserve it. That is what lets "is this cell free?" be a single lookup, and lets
+a deleted control's footprint be handed straight back to placeholders. Deleting a *placeholder* is a
+deliberate no-op — it would punch a hole in the invariant and leave a cell rendering nothing.
+
+### Generated ids
+
+`UIManager.nextId` produces `switch_1`, `switch_2`, … from `ControlType.idPrefix`, probing the live
+list for the first free number rather than keeping a counter field. So ids stay unique regardless of
+what has been deleted, and a freed number is reused instead of climbing forever. Coordinate-based
+ids (`switch_2_3`) were the alternative and were rejected: the id is what the PC receiver keys on,
+so it must not change if a control is ever moved.
 
 ---
 
-## 7. The parked proof of concept — `PoC.bkp`
+## 7. Not implemented yet
+
+| Item | Current state | What's needed |
+|---|---|---|
+| **UDP transmission** | Nothing. Permissions and the coroutines dependency are in place. | Port from `PoC.bkp` (see §8). |
+| **Sensor / orientation input** | Nothing in the Compose app. | Port from `PoC.bkp`. |
+| **Control labels** | No control carries a display name; tiles show only a numeric readout. | Add a `label` field to `ControlButton` and render it. Matters most for the button and switches, whose function is not visually self-evident. |
+| **Reconfiguring a control** | The "Change configuration" action exists in the edit dialog but is disabled. | Decide what is editable per type (slider range and length, ids, labels) and reuse `AddControlDialog`'s size logic. |
+| **Moving a control** | Not possible; a control can only be deleted and re-added elsewhere. | Drag-to-move, reusing `canPlace` — but note the id must follow the control, since the receiver keys on it. |
+| **Layout persistence** | Layout edits are lost on restart; `initializeEmptyGrid()` always rebuilds the default. | `configToJson()` is the start of a serialization format; `UIManager` is the seam for loading one back. |
+| **Server IP/port configuration UI** | Nothing in the Compose app. | `PoC.bkp` has a working `AlertDialog` version to port. |
+| **State survival** | `UIManager` is a plain Activity field. | Layout edits and control values are lost on configuration change or process death. A `ViewModel` or `rememberSaveable` would fix it if that matters. |
+| **Uniform value access** | Each discrete control exposes its own `value: Int`, but there is no common interface across *all* control types. | Once the packet format is decided, either add an abstract accessor to `ControlButton` or have the network layer dispatch on type. |
+
+Every control type now has a working implementation. Adding a *new* one means four steps: a model
+in `model/`, a composable in `ui/controls/`, one branch in the `when` in `ControlRenderer.kt`, and
+an entry in `ControlType` so it appears in the add dialog.
+
+---
+
+## 8. The parked proof of concept — `PoC.bkp`
 
 A complete, previously-working **Activity + classic Android Views** implementation (no Compose).
 It is the reference for the networking and sensor work still to come. Key contents:
@@ -383,12 +479,24 @@ second, different packet format is needed alongside it.
 
 ---
 
-## 8. Verification
+## 9. Verification
 
 `./gradlew :app:assembleDebug --offline` completes with no errors or warnings, producing
-`app/build/outputs/apk/debug/app-debug.apk`. All 21 source files compile into the expected package
-structure, with no leftover classes from the previous monolithic `MainActivity`.
+`app/build/outputs/apk/debug/app-debug.apk`. All 25 source files compile into the expected package
+structure.
 
-This is a compile-level check only. The touch behaviour of the three new controls — the flick
-direction on the two-way lever, the third-of-tile mapping on the three-way, and the press/release
-edges on the button — has **not been exercised on a device or emulator**.
+The free-space math was hand-checked against the default layout: 19 free cells, and from the empty
+cell at (0, 5) `maxColSpanAt` = 3 (c5-c7), `maxRowSpanAt(colSpan=1)` = 3 (r0-r2, blocked by
+`pitch_h` at r3), and a 2x2 thumbstick fits. Both span loops terminate at the grid edge because
+`isCellFree` returns false for off-grid coordinates.
+
+**This remains a compile-level check.** Nothing below has been exercised on a device or emulator:
+
+- the touch behaviour of the three discrete controls (flick direction, third-of-tile mapping,
+  press/release edges);
+- the two-finger hold — in particular whether consuming on `PointerEventPass.Initial` really does
+  cancel the underlying control's in-flight gesture in every case;
+- how the dialogs lay out in landscape on a real screen.
+
+There are no unit tests; the module declares only `androidTestImplementation` and has no test source
+set, so `UIManager`'s placement logic is not covered by anything automated.
