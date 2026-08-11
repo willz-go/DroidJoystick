@@ -10,6 +10,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import com.joystick.sender.layout.UIManager
+import com.joystick.sender.net.RotationStreamer
+import com.joystick.sender.sensor.RotationSource
 import com.joystick.sender.ui.DashboardScreen
 import com.joystick.sender.ui.OptionsButton
 import com.joystick.sender.ui.theme.AppColors
@@ -36,8 +38,17 @@ class MainActivity : ComponentActivity() {
      */
     private val uiManager = UIManager()
 
+    /** Sensor plumbing. Created in [onCreate] because it needs a Context. */
+    private lateinit var rotationSource: RotationSource
+
+    /** Owns the OpenTrack stream and its coroutine scope; driven by the callbacks below. */
+    private lateinit var rotationStreamer: RotationStreamer
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        rotationSource = RotationSource(this)
+        rotationStreamer = RotationStreamer(rotationSource)
 
         // A joystick dashboard only makes sense held sideways. USER_LANDSCAPE lets the
         // operator pick either of the two landscape directions but blocks portrait.
@@ -53,10 +64,33 @@ class MainActivity : ComponentActivity() {
                         DashboardScreen(uiManager)
                         // Emitted after the dashboard so it paints on top of the top-right
                         // tile and wins the hit test against it.
-                        OptionsButton(modifier = Modifier.align(Alignment.TopEnd))
+                        OptionsButton(
+                            streamer = rotationStreamer,
+                            modifier = Modifier.align(Alignment.TopEnd)
+                        )
                     }
                 }
             }
         }
+    }
+
+    /** Resumes the OpenTrack stream if the user had connected before backgrounding. */
+    override fun onResume() {
+        super.onResume()
+        rotationStreamer.onForeground()
+    }
+
+    /**
+     * Releases the sensor and the socket while backgrounded. The user's intent to stream is
+     * remembered, so [onResume] picks it back up without them reconnecting.
+     */
+    override fun onPause() {
+        super.onPause()
+        rotationStreamer.onBackground()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        rotationStreamer.shutdown()
     }
 }

@@ -12,7 +12,7 @@ import androidx.compose.runtime.setValue
  *
  * Emits `1` when on and `0` when off — see [value].
  */
-class SwitchButton(id: String, row: Int, col: Int) : ControlButton(id, "switch", row, col) {
+class SwitchButton(id: String, row: Int, col: Int) : ControlButton(id, ControlType.SWITCH, row, col) {
 
     /** `true` = lever is north / on. Compose state, so flipping it redraws the tile. */
     var isOn by mutableStateOf(false)

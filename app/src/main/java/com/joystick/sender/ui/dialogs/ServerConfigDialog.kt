@@ -21,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.joystick.sender.net.MAX_BASE_PORT
 import com.joystick.sender.net.server_ip
 import com.joystick.sender.net.server_port
 
@@ -44,7 +45,7 @@ fun ServerConfigDialog(onDismiss: () -> Unit) {
     }
 
     val parsedPort = portText.toIntOrNull()
-    val portValid = parsedPort != null && parsedPort in 1..65535
+    val portValid = parsedPort != null && parsedPort in 1..MAX_BASE_PORT
     val ipValid = ipText.isNotBlank()
 
     AlertDialog(
@@ -78,11 +79,26 @@ fun ServerConfigDialog(onDismiss: () -> Unit) {
 
                 if (portText.isNotEmpty() && !portValid) {
                     Text(
-                        text = "Port must be between 1 and 65535",
+                        text = "Port must be between 1 and $MAX_BASE_PORT",
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.error
                     )
                 }
+
+                Spacer(Modifier.height(12.dp))
+
+                // The port split is not obvious, so state it rather than let the user
+                // discover it from a packet capture.
+                Text(
+                    text = if (portValid) {
+                        "OpenTrack rotation stream will use ${parsedPort!! + 1}. " +
+                            "The port above is reserved for control data."
+                    } else {
+                        "The rotation stream uses the port above, plus one."
+                    },
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         },
         confirmButton = {

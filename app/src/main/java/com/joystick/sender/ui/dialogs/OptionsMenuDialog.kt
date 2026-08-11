@@ -12,51 +12,94 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.joystick.sender.net.RotationStreamer
+import com.joystick.sender.net.StreamState
+import com.joystick.sender.net.isServerConfigured
 
 /**
  * The app's main menu, opened from the "..." overlay button.
  *
- * Only "Server configuration" does anything today. The rest are shown disabled rather than
- * hidden, so the intended shape of the menu is visible and entries do not appear to move
- * around as they are implemented.
+ * Disabled entries are shown dimmed rather than hidden, so the menu's intended shape is
+ * visible and entries do not shuffle around as they get built.
+ *
+ * Note the two distinct connection entries: **"Connect to server"** is the future
+ * negotiation channel on `server_port`, still unimplemented, while **"Connect to OpenTrack"**
+ * starts the rotation stream on `server_port + 1`. They are separate destinations on
+ * separate ports and are deliberately not merged into one action.
  */
 @Composable
 fun OptionsMenuDialog(
+    streamer: RotationStreamer,
     onServerConfig: () -> Unit,
+    onAppConfig: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val state = streamer.state
+    val streaming = streamer.isConnected
+
+    MenuDialogFrame(onDismiss) {
+        MenuItem(
+            label = "Server configuration",
+            detail = "Set the target IP address and port",
+            enabled = true,
+            onClick = onServerConfig
+        )
+        MenuItem(
+            label = "Connect to server",
+            detail = "Not implemented yet",
+            enabled = false,
+            onClick = { }
+        )
+        MenuItem(
+            label = if (streaming) "Disconnect from OpenTrack" else "Connect to OpenTrack",
+            detail = streamStatusText(state, streaming),
+            detailColor = if (state is StreamState.Failed) {
+                MaterialTheme.colorScheme.error
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            // Without a target there is nothing to connect to, but disconnecting must always
+            // be possible even if the config has since been cleared.
+            enabled = streaming || isServerConfigured,
+            onClick = {
+                if (streaming) streamer.disconnect() else streamer.connect()
+            }
+        )
+        MenuItem(
+            label = "App configuration",
+            detail = "Noise filter and other app settings",
+            enabled = true,
+            onClick = onAppConfig
+        )
+        MenuItem(
+            label = "Profile management",
+            detail = "Not implemented yet",
+            enabled = false,
+            onClick = { }
+        )
+    }
+}
+
+/** Human-readable summary of what the rotation stream is doing. */
+private fun streamStatusText(state: StreamState, streaming: Boolean): String = when {
+    state is StreamState.Failed -> state.message
+    state is StreamState.Connecting -> "Connecting…"
+    state is StreamState.Streaming -> "Streaming rotation to ${state.host}:${state.port}"
+    streaming -> "Streaming rotation"
+    !isServerConfigured -> "Configure the server first"
+    else -> "Stream rotation on the configured port, plus one"
+}
+
+@Composable
+private fun MenuDialogFrame(onDismiss: () -> Unit, content: @Composable () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Options") },
         text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                MenuItem(
-                    label = "Server configuration",
-                    detail = "Set the target IP address and port",
-                    enabled = true,
-                    onClick = onServerConfig
-                )
-                MenuItem(
-                    label = "Connect to server",
-                    detail = "Not implemented yet",
-                    enabled = false,
-                    onClick = { }
-                )
-                MenuItem(
-                    label = "App configuration",
-                    detail = "Not implemented yet",
-                    enabled = false,
-                    onClick = { }
-                )
-                MenuItem(
-                    label = "Profile management",
-                    detail = "Not implemented yet",
-                    enabled = false,
-                    onClick = { }
-                )
-            }
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) { content() }
         },
         confirmButton = {
             TextButton(onClick = onDismiss) { Text("Close") }
@@ -70,7 +113,8 @@ private fun MenuItem(
     label: String,
     detail: String,
     enabled: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    detailColor: Color? = null
 ) {
     Column(
         modifier = Modifier
@@ -89,7 +133,7 @@ private fun MenuItem(
         Text(
             text = detail,
             fontSize = 11.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = detailColor ?: MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }

@@ -107,7 +107,8 @@ fun AddControlDialog(
                 )
                 Spacer(Modifier.height(8.dp))
 
-                ControlType.values().forEach { type ->
+                // Placeholders are generated, not placed, so they are excluded here.
+                ControlType.values().filter { it.isAddable }.forEach { type ->
                     TypeOption(
                         type = type,
                         selected = type == chosen,

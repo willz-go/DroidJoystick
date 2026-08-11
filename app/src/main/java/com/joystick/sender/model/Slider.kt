@@ -28,7 +28,7 @@ class Slider(
     val min: Float = -100f,
     val max: Float = 100f
 ) : ControlButton(
-    id, "slider", row, col,
+    id, ControlType.SLIDER, row, col,
     rowSpan = if (orientation == Orientation.VERTICAL) size else 1,
     colSpan = if (orientation == Orientation.VERTICAL) 1 else size
 ) {

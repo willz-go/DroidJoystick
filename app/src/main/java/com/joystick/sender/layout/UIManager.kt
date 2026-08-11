@@ -3,6 +3,8 @@ package com.joystick.sender.layout
 import androidx.compose.runtime.mutableStateListOf
 import com.joystick.sender.model.ControlButton
 import com.joystick.sender.model.ControlType
+import com.joystick.sender.model.MAX_UINT8
+import com.joystick.sender.model.UNASSIGNED_NUMERIC_ID
 import com.joystick.sender.model.Orientation
 import com.joystick.sender.model.PlaceholderButton
 import com.joystick.sender.model.RegularButton
@@ -60,7 +62,10 @@ class UIManager {
             SwitchButton("gear_switch", row = 1, col = 2),
             ThreewaySwitch("flap_switch", row = 2, col = 2)
         )
-        controls.addAll(manualControls)
+        manualControls.forEach { control ->
+            control.numericId = nextNumericId()
+            controls.add(control)
+        }
 
         // --- Phase 2: fill every remaining cell with a placeholder ------------------
         fillWithPlaceholders(0, 0, GridSpec.ROWS, GridSpec.COLS)
@@ -155,8 +160,13 @@ class UIManager {
         sliderSize: Int = SLIDER_MIN_SIZE,
         sliderOrientation: Orientation = Orientation.HORIZONTAL
     ): ControlButton? {
+        // Placeholders are generated to fill empty cells, never placed on purpose; the add
+        // dialog filters them out, and this guards the path anyway.
+        if (!type.isAddable) return null
+
         val id = nextId(type)
         val control = when (type) {
+            ControlType.PLACEHOLDER -> return null
             ControlType.THUMBSTICK -> Thumbstick(id, row, col)
             ControlType.SLIDER -> Slider(id, row, col, sliderSize, sliderOrientation)
             ControlType.SWITCH -> SwitchButton(id, row, col)
@@ -173,6 +183,7 @@ class UIManager {
                 existing.row in row until row + control.rowSpan &&
                 existing.col in col until col + control.colSpan
         }
+        control.numericId = nextNumericId()
         controls.add(control)
         return control
     }
@@ -189,6 +200,27 @@ class UIManager {
         var n = 1
         while (controls.any { it.id == "${type.idPrefix}_$n" }) n++
         return "${type.idPrefix}_$n"
+    }
+
+    /**
+     * Lowest unused numeric id, or [UNASSIGNED_NUMERIC_ID] if all 256 are taken.
+     *
+     * Placeholders are skipped entirely — they are never transmitted, and with most of a
+     * 32-cell grid empty they would otherwise consume most of the range for nothing. As with
+     * [nextId], the value is derived by probing the live list rather than held in a counter,
+     * so a deleted control's id becomes available again.
+     *
+     * Unlike the string [id], this is only unique **within a running session**: the same
+     * number can refer to a different control after an edit, so the receiver has to be told
+     * about layout changes before it can trust one.
+     */
+    fun nextNumericId(): Int {
+        for (candidate in 0..MAX_UINT8) {
+            if (controls.none { it !is PlaceholderButton && it.numericId == candidate }) {
+                return candidate
+            }
+        }
+        return UNASSIGNED_NUMERIC_ID
     }
 
     // ==========================================================================

@@ -21,9 +21,23 @@ import androidx.compose.runtime.setValue
 /** Target host, as typed by the user. Empty until configured. Not validated or resolved yet. */
 var server_ip by mutableStateOf("")
 
-/** Target UDP port. `0` means "not configured". */
+/**
+ * Base UDP port. `0` means "not configured".
+ *
+ * Two ports are derived from this one: the base itself is reserved for the future
+ * negotiation channel that will decide how control values are sent, and **`server_port + 1`**
+ * carries the OpenTrack rotation stream. That is why the ceiling is [MAX_BASE_PORT] and not
+ * 65535 — a base of 65535 would put the rotation stream on 65536, which is not a port.
+ */
 var server_port by mutableIntStateOf(0)
+
+/** Highest usable base port: one below the maximum, because [openTrackPort] adds one. */
+const val MAX_BASE_PORT = 65534
+
+/** Where the OpenTrack rotation stream is sent. Always one above the configured base port. */
+val openTrackPort: Int
+    get() = server_port + 1
 
 /** True once both fields hold something usable. */
 val isServerConfigured: Boolean
-    get() = server_ip.isNotBlank() && server_port in 1..65535
+    get() = server_ip.isNotBlank() && server_port in 1..MAX_BASE_PORT

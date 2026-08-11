@@ -13,7 +13,7 @@ import androidx.compose.runtime.setValue
  *
  * Emits `1` while pressed, `0` at rest — see [value].
  */
-class RegularButton(id: String, row: Int, col: Int) : ControlButton(id, "button", row, col) {
+class RegularButton(id: String, row: Int, col: Int) : ControlButton(id, ControlType.BUTTON, row, col) {
 
     /** `true` only while a finger is down on the tile. Compose state. */
     var isPressed by mutableStateOf(false)

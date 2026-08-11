@@ -8,4 +8,4 @@ package com.joystick.sender.model
  * so a future "edit mode" has something to tap on when adding a control to a free slot.
  * They hold no value and send nothing.
  */
-class PlaceholderButton(id: String, row: Int, col: Int) : ControlButton(id, "placeholder", row, col)
+class PlaceholderButton(id: String, row: Int, col: Int) : ControlButton(id, ControlType.PLACEHOLDER, row, col)

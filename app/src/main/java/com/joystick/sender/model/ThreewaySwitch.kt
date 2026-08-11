@@ -14,7 +14,7 @@ import androidx.compose.runtime.setValue
  * [SwitchPosition] and reads the emitted number straight off the enum.
  */
 class ThreewaySwitch(id: String, row: Int, col: Int) :
-    ControlButton(id, "threeway_switch", row, col) {
+    ControlButton(id, ControlType.THREEWAY_SWITCH, row, col) {
 
     /** Where the lever currently sits. Compose state, so moving it redraws the tile. */
     var position by mutableStateOf(SwitchPosition.NEUTRAL)

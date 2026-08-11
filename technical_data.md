@@ -12,15 +12,24 @@ virtual joystick controls (thumbsticks, sliders, switches). The intent is that t
 those controls, plus the phone's own orientation from its motion sensors, are streamed over
 **UDP** to a PC.
 
-The project is in two halves at the moment:
+### Two channels, two ports
 
-| Half | Where | Status |
-|---|---|---|
-| Touch control dashboard (Compose) | `app/src/main/java/com/joystick/sender/` | **Active.** Runs, renders, responds to touch. |
-| Sensor capture + UDP/OpenTrack transmission | `app/src/main/java/com/joystick/sender/PoC.bkp` | **Parked reference.** Working proof of concept, not compiled — the `.bkp` extension keeps it out of the Kotlin source set. To be merged in later. |
+The app talks to the same host on two different ports, and only one of them exists so far:
 
-The current dashboard build has **no networking and no sensors**. Control values live only in
-memory and are shown on screen.
+| Channel | Port | Payload | Status |
+|---|---|---|---|
+| Rotation / head tracking | **`server_port + 1`** | OpenTrack 48-byte frame | **Working.** Streams at ~60Hz. |
+| Control values | `server_port` | To be negotiated with the receiver | **Reserved.** Nothing binds or sends to it. |
+
+The base port is deliberately left alone: it is where a future handshake will agree how control
+values get sent. Only the port above it carries traffic today, and that traffic is **rotation
+only** — X, Y and Z go out as `0.0`, because the PoC drove Z from a thumbstick and control values
+belong to the other channel.
+
+`PoC.bkp` remains in the tree as a reference (`.bkp` keeps it out of the Kotlin source set). Its
+sensor and networking code has now been ported; what has *not* been carried over is recentering
+("Reset Rotation") and the translation integrator, neither of which applies to a rotation-only
+stream.
 
 ---
 
@@ -39,16 +48,18 @@ From `app/build.gradle.kts` and `settings.gradle.kts`:
 | UI toolkit | Jetpack Compose (`buildFeatures { compose = true }`), Material 3 1.2.0 |
 
 Dependencies: `core-ktx`, `activity-compose`, `compose.ui`, `compose.ui-graphics`, `material3`,
-and `kotlinx-coroutines-android` — the last one is pre-added for the future background UDP work
-and is **not used yet**.
+and `kotlinx-coroutines-android` — the last drives the UDP send loop.
+
+No permissions were added for the sensor work: `TYPE_GAME_ROTATION_VECTOR` needs none, and
+`INTERNET` was already declared.
 
 There is a `gradle/libs.versions.toml` present but the module declares versions inline; the
 version catalog is not currently wired up.
 
 ### Manifest
 
-`AndroidManifest.xml` declares `INTERNET` and `ACCESS_NETWORK_STATE` (for the future UDP
-transmission — currently unused), a single exported launcher `MainActivity`, a no-action-bar
+`AndroidManifest.xml` declares `INTERNET` and `ACCESS_NETWORK_STATE` (used by the UDP
+transmission), a single exported launcher `MainActivity`, a no-action-bar
 device-default theme, and `android:screenOrientation="landscape"`.
 
 Orientation is locked twice, on purpose and with slightly different meanings: the manifest pins
@@ -69,7 +80,7 @@ app/src/main/java/com/joystick/sender/
 │   ├── ControlButton.kt         Abstract base: id, type, grid position + span, configToJson().
 │   ├── Orientation.kt           HORIZONTAL / VERTICAL enum (ours, not Compose's).
 │   ├── SwitchPosition.kt        SOUTH(-1) / NEUTRAL(0) / NORTH(1) lever detents.
-│   ├── ControlType.kt           Catalogue of addable types + how each may be sized.
+│   ├── ControlType.kt           Registry of ALL types: uint8 codes, sizing, isAddable.
 │   ├── Thumbstick.kt            2x2 self-centering 2-axis stick. Holds x, y in pixels.
 │   ├── Slider.kt                Latching 1-axis control. Holds currentValue in min..max.
 │   ├── SwitchButton.kt          2-position latching lever. Holds isOn.
@@ -81,8 +92,15 @@ app/src/main/java/com/joystick/sender/
 │   ├── GridSpec.kt              ROWS = 4, COLS = 8. Single source of truth.
 │   └── UIManager.kt             State holder: owns the control list, add/delete, free-space math.
 │
-├── net/                         Everything about the transmission target.
-│   └── ServerConfig.kt          Globals: server_ip, server_port. Nothing reads them yet.
+├── sensor/                      Device orientation.
+│   ├── RotationSource.kt        SensorManager + listener + noise filter -> RotationSnapshot.
+│   └── RotationSettings.kt      Global: rotationNoiseThreshold, set from App config.
+│
+├── net/                         Everything about transmission.
+│   ├── ServerConfig.kt          Globals: server_ip, server_port, openTrackPort.
+│   ├── OpenTrackPacket.kt       Pure function: six doubles -> 48 little-endian bytes.
+│   ├── UdpSender.kt             Socket lifecycle and send. Knows nothing about payloads.
+│   └── RotationStreamer.kt      The ~60Hz loop, connect/disconnect, StreamState.
 │
 └── ui/
     ├── DashboardScreen.kt       The grid: turns (row, col, span) into absolute placement.
@@ -94,8 +112,9 @@ app/src/main/java/com/joystick/sender/
     ├── dialogs/
     │   ├── EditControlDialog.kt   Delete / (disabled) reconfigure, for a real control.
     │   ├── AddControlDialog.kt    Type + size picker, for an empty cell.
-    │   ├── OptionsMenuDialog.kt   The app menu; only server config is enabled.
-    │   └── ServerConfigDialog.kt  IP + port entry, writes the net/ globals.
+    │   ├── OptionsMenuDialog.kt   The app menu, including connect/disconnect.
+    │   ├── ServerConfigDialog.kt  IP + port entry, writes the net/ globals.
+    │   └── AppConfigDialog.kt     App settings; currently the noise filter slider.
     └── controls/                One file per widget. All implemented.
         ├── ThumbstickControl.kt
         ├── SliderControl.kt
@@ -131,7 +150,7 @@ UIManager.controls  ──read──>  DashboardScreen  ──dispatch──>  R
 ```
 
 There is no ViewModel and no repository. `UIManager` is held by the Activity as a plain field, so it
-survives recomposition (but **not** a configuration change or process death — see §8). Control
+survives recomposition (but **not** a configuration change or process death — see §9). Control
 values are read directly off the model objects by the composables. The only coroutine work is
 inside gesture and animation scopes, which Compose owns; nothing runs in the background.
 
@@ -141,10 +160,45 @@ inside gesture and animation scopes, which Compose owns; nothing runs in the bac
 
 | Field | Meaning |
 |---|---|
-| `id` | Stable unique name — this is what the PC receiver will identify the axis by. |
-| `type` | Machine-readable tag: `"thumbstick"`, `"slider"`, `"switch"`, `"threeway_switch"`, `"button"`, `"placeholder"`. |
+| `id` | Human-readable name (`throttle_v`, `switch_2`). Stable; used in layout config. |
+| `controlType` | The [ControlType] entry, which carries the wire code and the sizing rules. |
+| `type` | Machine-readable tag derived from `controlType` (`"thumbstick"`, `"slider"`, …). |
+| `typeCode` | uint8 type code, derived from `controlType`. |
+| `numericId` | uint8 identifying *this* control in a binary packet, or `-1` if unassigned. |
 | `row`, `col` | Zero-based coordinate of the control's **top-left** cell. |
 | `rowSpan`, `colSpan` | How many cells it covers. Default 1x1. |
+
+### The two uint8 numbering schemes
+
+Groundwork for the control payload. **Neither is transmitted yet** — they exist so both ends can
+be written against fixed numbers.
+
+**Type codes** live on `ControlType` and identify *what kind* of control something is:
+
+| Type | Code |
+|---|---|
+| `PLACEHOLDER` | 0 |
+| `THUMBSTICK` | 1 |
+| `SLIDER` | 2 |
+| `SWITCH` | 3 |
+| `THREEWAY_SWITCH` | 4 |
+| `BUTTON` | 5 |
+
+These are an external contract: once a receiver is written against them they must not be
+renumbered, and a removed type's code must not be recycled. `ControlType` now also holds
+`PLACEHOLDER` — making it the registry for *all* types rather than just the addable ones — and an
+`isAddable` flag that the add dialog filters on.
+
+**Numeric ids** identify *which* control, and are allocated by `UIManager.nextNumericId()` as the
+lowest free value in 0..255, probing the live list so a deleted control's number is reused.
+
+Two properties worth being explicit about:
+
+- **Placeholders get none.** They are never transmitted, and with most of a 32-cell grid empty they
+  would otherwise consume most of the range for nothing.
+- **They are only unique within a running session.** The same number can refer to a different
+  control after an edit, so the receiver must be re-told the layout before it can trust one. That
+  is the difference from the string `id`, which is stable for the control's whole life.
 
 `configToJson()` serializes the *layout* (not the live value) into a `JSONObject`. `Slider`
 overrides it to add `orientation` and `size`. **It is currently never called** — it is the intended
@@ -459,15 +513,30 @@ form **swap** rather than stacking.
 
 ### The menu — `ui/dialogs/OptionsMenuDialog.kt`
 
-| Entry | State |
-|---|---|
-| Server configuration | **enabled** |
-| Connect to server | disabled |
-| App configuration | disabled |
-| Profile management | disabled |
+| Entry | State | Notes |
+|---|---|---|
+| Server configuration | **enabled** | IP and base port |
+| Connect to server | disabled | The *negotiation* channel on `server_port` |
+| Connect to OpenTrack / Disconnect | **enabled** when configured | Starts the rotation stream on `server_port + 1`; shows live status |
+| App configuration | **enabled** | Currently the noise filter |
+| Profile management | disabled | |
+
+The two connection entries are deliberately **not** merged: they are different destinations on
+different ports serving different purposes. Only one of them works today.
+
+Connect/disconnect acts in place and leaves the menu open, so its status line ("Streaming rotation
+to 192.168.1.5:4243", or a failure message in the error colour) updates where you are looking.
+Disconnect stays available even if the server config has since been cleared.
 
 Disabled entries are dimmed and shown with "Not implemented yet" rather than hidden, so the menu's
 intended shape is visible and entries do not shuffle around as they get built.
+
+### App configuration — `ui/dialogs/AppConfigDialog.kt`
+
+Titled "App config". Currently holds one setting, the **OpenTrack noise filter** (0–1° over 51
+stops, matching the PoC's `SeekBar`). Settings here apply **live** rather than on a Save button —
+the noise filter is tuned by watching its effect, and a commit step would make it much harder to
+dial in.
 
 ### Server configuration — `ui/dialogs/ServerConfigDialog.kt` and `net/ServerConfig.kt`
 
@@ -484,28 +553,112 @@ line or connection indicator updates the moment they change. **Nothing reads the
 
 The dialog holds edits in local state and commits only on Save, so cancelling leaves the current
 configuration untouched; the fields are seeded from the globals, making it an edit form rather than
-a blank one on second use. Validation is deliberately shallow — the port must parse into 1..65535
-and the host must be non-blank. The address is **not resolved** here: that needs a network round
-trip and belongs to the connect step, not to typing a value into a box.
+a blank one on second use. Validation is deliberately shallow — the host must be non-blank, and the
+port must parse into **1..65534**, not 1..65535: the rotation stream always uses `port + 1`, so a
+base of 65535 would put it on 65536, which is not a port. The dialog states the derived OpenTrack
+port outright rather than letting it be discovered from a packet capture.
+
+The address is **not resolved** here: that needs a network round trip and belongs to the connect
+step, not to typing a value into a box.
 
 Being globals, both values are lost when the process dies. Persisting them is part of the settings
 work still to come.
 
 ---
 
-## 8. Not implemented yet
+## 8. Rotation capture and the OpenTrack stream
+
+Ported from `PoC.bkp`. This is the first part of the app that does I/O.
+
+```
+GAME_ROTATION_VECTOR  (SENSOR_DELAY_GAME, on a dedicated HandlerThread)
+   → getRotationMatrixFromVector → getOrientation
+   → radians to degrees, normalized to ±180
+   → noise filter: commit an axis only if it moved further than the threshold
+   → @Volatile RotationSnapshot
+                    ↓ read
+~60 Hz coroutine on Dispatchers.IO
+   → buildOpenTrackPacket(0, 0, 0, yaw, pitch, roll) → 48 bytes little-endian
+   → DatagramSocket.send → server_ip : server_port + 1
+```
+
+### The sensor — `sensor/RotationSource.kt`
+
+`TYPE_GAME_ROTATION_VECTOR`: drift-corrected and, unlike the plain rotation vector, free of
+magnetometer input, so nearby metal does not throw it off.
+
+Two deliberate deviations from the PoC:
+
+- **Callbacks go to a dedicated `HandlerThread`**, not the main looper. The UI thread now drives a
+  whole dashboard of touch controls at 60fps and should not also do matrix maths at sensor rate.
+- **The reading is published as one immutable `RotationSnapshot`**, not three `@Volatile` floats.
+  Three separate fields could be read across an update and mix yaw from one sample with pitch from
+  the next.
+
+> **Known caveat — landscape axes.** `SensorManager.getOrientation` reports angles relative to the
+> device's *natural* orientation. The PoC ran unlocked; this app is locked to `USER_LANDSCAPE`, so
+> pitch and roll are effectively swapped versus the PoC's output, and the two permitted landscape
+> directions invert their signs relative to each other. The maths is a **verbatim port on purpose**
+> so there is a known-good reference to tune against; the fix, when needed, is
+> `remapCoordinateSystem` driven by the display rotation. Guessing at it now would be
+> indistinguishable from a sensor bug.
+
+The noise filter is a deadband: an axis only updates once it has moved further than
+`rotationNoiseThreshold` degrees from its last committed value, which stops a stationary phone
+jittering the stream. At the default of `0` every sample passes, matching the PoC. The threshold is
+read once per event, so changing it mid-event cannot split a sample. Range 0..1° over 51 stops,
+matching the PoC's `SeekBar`.
+
+### The packet — `net/OpenTrackPacket.kt`
+
+> Exactly **48 bytes**: six IEEE-754 doubles, **little-endian**, in the order
+> **`[X, Y, Z, Yaw, Pitch, Roll]`** — translations in centimetres, rotations in degrees.
+
+Little-endian is not a preference: OpenTrack runs on x86/x64, and the wrong byte order produces
+plausible-looking garbage rather than an error. Kept as a pure function with no I/O so it can be
+reasoned about — and verified — independently of sockets, sensors and lifecycle. See §11.
+
+X, Y and Z are always `0.0`.
+
+### The stream — `net/RotationStreamer.kt`
+
+`connect()` derives the port itself rather than taking one, because there is exactly one correct
+answer (`server_port + 1`) and it should not be possible to pass the wrong one. The target is
+captured once at connect time, so editing the server config mid-stream cannot retarget a running
+loop halfway through — reconnecting is what applies a new address.
+
+Send failures are swallowed. UDP is fire-and-forget; a transient drop must not stall a real-time
+stream, and a genuinely wrong address simply goes nowhere, which is the protocol working as
+intended. The consequence worth knowing: **a successful "connect" proves nothing about anything
+listening at the other end.** It only means the address resolved and a local socket opened.
+
+Errors that *are* surfaced, via `StreamState.Failed` in the menu: server not configured, no rotation
+sensor on the device, and address resolution or socket failure at connect.
+
+### Lifecycle
+
+`connect`/`disconnect` express the **user's intent**, which outlives backgrounding.
+`onForeground`/`onBackground` — driven from `MainActivity.onResume`/`onPause` — start and stop the
+actual work. While backgrounded the sensor is released and the loop stops (a real battery saving),
+but the intent is remembered, so returning to the app resumes streaming without reconnecting.
+`onDestroy` calls `shutdown()`, which also cancels the coroutine scope.
+
+---
+
+## 9. Not implemented yet
 
 | Item | Current state | What's needed |
 |---|---|---|
-| **UDP transmission** | Nothing. Permissions and the coroutines dependency are in place. | Port from `PoC.bkp` (see §9). |
-| **Sensor / orientation input** | Nothing in the Compose app. | Port from `PoC.bkp`. |
+| **Control value transmission** | The two uint8 numbering schemes exist; nothing is sent. `server_port` is reserved and unbound. | Design the packet, then the handshake on `server_port` that publishes the layout (`configToJson()`) before values start flowing. |
 | **Control labels** | No control carries a display name; tiles show only a numeric readout. | Add a `label` field to `ControlButton` and render it. Matters most for the button and switches, whose function is not visually self-evident. |
 | **Reconfiguring a control** | The "Change configuration" action exists in the edit dialog but is disabled. | Decide what is editable per type (slider range and length, ids, labels) and reuse `AddControlDialog`'s size logic. |
 | **Moving a control** | Not possible; a control can only be deleted and re-added elsewhere. | Drag-to-move, reusing `canPlace` — but note the id must follow the control, since the receiver keys on it. |
 | **Layout persistence** | Layout edits are lost on restart; `initializeEmptyGrid()` always rebuilds the default. | `configToJson()` is the start of a serialization format; `UIManager` is the seam for loading one back. |
-| **Connect to server** | Menu entry exists but is disabled. `server_ip` / `server_port` are captured but nothing reads them. | Open the `DatagramSocket` and resolve the address on a background executor, as `PoC.bkp` does, and surface the result. |
-| **App configuration / profile management** | Menu entries exist but are disabled. | Undefined — no decision yet on what either covers. |
-| **Settings persistence** | `server_ip` / `server_port` are process-lifetime globals. | Back them with `SharedPreferences` or DataStore so the target survives a restart. |
+| **Connect to server** | Menu entry exists but is disabled. This is the *negotiation* channel on `server_port`, distinct from "Connect to OpenTrack". | Depends on the control packet design above. |
+| **Profile management** | Menu entry exists but is disabled. | Undefined — no decision yet on what it covers. |
+| **Recentering rotation** | Not ported. The PoC's "Reset Rotation" captured the current angles as offsets so the pose became `(0,0,0)`. | Deliberately skipped. `RotationSource` is where the offsets would go back. |
+| **Landscape axis remapping** | Angles are relative to the device's natural orientation, so pitch/roll are swapped versus the PoC. | `remapCoordinateSystem` from the display rotation — see the caveat in §8. Needs on-device tuning. |
+| **Settings persistence** | `server_ip`, `server_port` and `rotationNoiseThreshold` are process-lifetime globals. | Back them with `SharedPreferences` or DataStore so they survive a restart. |
 | **State survival** | `UIManager` is a plain Activity field. | Layout edits and control values are lost on configuration change or process death. A `ViewModel` or `rememberSaveable` would fix it if that matters. |
 | **Uniform value access** | Each discrete control exposes its own `value: Int`, but there is no common interface across *all* control types. | Once the packet format is decided, either add an abstract accessor to `ControlButton` or have the network layer dispatch on type. |
 
@@ -515,7 +668,7 @@ an entry in `ControlType` so it appears in the add dialog.
 
 ---
 
-## 9. The parked proof of concept — `PoC.bkp`
+## 10. The parked proof of concept — `PoC.bkp`
 
 A complete, previously-working **Activity + classic Android Views** implementation (no Compose).
 It is the reference for the networking and sensor work still to come. Key contents:
@@ -562,18 +715,44 @@ second, different packet format is needed alongside it.
 
 ---
 
-## 10. Verification
+## 11. Verification
 
 `./gradlew :app:assembleDebug --offline` completes with no errors or warnings, producing
-`app/build/outputs/apk/debug/app-debug.apk`. All 29 source files compile into the expected package
+`app/build/outputs/apk/debug/app-debug.apk`. All 35 source files compile into the expected package
 structure.
 
-The free-space math was hand-checked against the default layout: 19 free cells, and from the empty
+### What has actually been checked
+
+**The OpenTrack wire format.** The `ByteBuffer` call sequence used by `buildOpenTrackPacket` was
+run standalone on the JVM and the bytes inspected. It produces exactly 48 bytes, and
+`yaw = 1.0` encodes as `00 00 00 00 00 00 F0 3F` — little-endian `0x3FF0000000000000` — confirming
+both the byte order and that `ByteBuffer.order()` is honoured by `putDouble`. Reading the buffer
+back little-endian recovers `X, Y, Z, Yaw, Pitch, Roll` in order. This matters because a byte-order
+mistake here produces plausible-looking garbage on the receiver rather than an error.
+
+**The free-space math**, hand-checked against the default layout: 19 free cells, and from the empty
 cell at (0, 5) `maxColSpanAt` = 3 (c5-c7), `maxRowSpanAt(colSpan=1)` = 3 (r0-r2, blocked by
 `pitch_h` at r3), and a 2x2 thumbstick fits. Both span loops terminate at the grid edge because
 `isCellFree` returns false for off-grid coordinates.
 
-**This remains a compile-level check.** Nothing below has been exercised on a device or emulator:
+### What has not
+
+**Everything else is a compile-level check.** Nothing below has been exercised on a device or
+emulator, and the sensor and networking paths in particular cannot be meaningfully tested without
+hardware and a receiver:
+
+- **the rotation stream end to end** — whether OpenTrack actually receives and interprets the
+  frames, and whether the sensor produces sensible angles at all;
+- **the landscape axis behaviour** described in §8, which is the single most likely thing to be
+  wrong and is expected to need tuning;
+- the noise filter's feel at non-zero thresholds;
+- connect/disconnect across backgrounding and returning;
+- the touch behaviour of the three discrete controls (flick direction, third-of-tile mapping,
+  press/release edges);
+- the two-finger hold — in particular whether consuming on `PointerEventPass.Initial` really does
+  cancel the underlying control's in-flight gesture in every case;
+- how the dialogs lay out in landscape on a real screen, and whether the IME covers the server
+  configuration fields;
 
 - the touch behaviour of the three discrete controls (flick direction, third-of-tile mapping,
   press/release edges);

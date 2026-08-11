@@ -17,12 +17,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.joystick.sender.net.RotationStreamer
+import com.joystick.sender.ui.dialogs.AppConfigDialog
 import com.joystick.sender.ui.dialogs.OptionsMenuDialog
 import com.joystick.sender.ui.dialogs.ServerConfigDialog
 import com.joystick.sender.ui.theme.AppColors
 
 /** Which overlay dialog is currently open, if any. */
-private enum class OpenDialog { NONE, MENU, SERVER_CONFIG }
+private enum class OpenDialog { NONE, MENU, SERVER_CONFIG, APP_CONFIG }
 
 /**
  * The "..." affordance that opens the app menu, plus the dialogs it leads to.
@@ -36,7 +38,7 @@ private enum class OpenDialog { NONE, MENU, SERVER_CONFIG }
  * so it has to be reachable without stealing much of the tile it covers.
  */
 @Composable
-fun OptionsButton(modifier: Modifier = Modifier) {
+fun OptionsButton(streamer: RotationStreamer, modifier: Modifier = Modifier) {
     var openDialog by remember { mutableStateOf(OpenDialog.NONE) }
 
     Box(
@@ -54,13 +56,21 @@ fun OptionsButton(modifier: Modifier = Modifier) {
     when (openDialog) {
         OpenDialog.NONE -> Unit
 
-        // Picking server config swaps one dialog for the other rather than stacking them.
+        // Picking a sub-page swaps one dialog for the other rather than stacking them.
+        // Connect/disconnect is handled inside the menu and leaves it open, so the status
+        // line updates in place.
         OpenDialog.MENU -> OptionsMenuDialog(
+            streamer = streamer,
             onServerConfig = { openDialog = OpenDialog.SERVER_CONFIG },
+            onAppConfig = { openDialog = OpenDialog.APP_CONFIG },
             onDismiss = { openDialog = OpenDialog.NONE }
         )
 
         OpenDialog.SERVER_CONFIG -> ServerConfigDialog(
+            onDismiss = { openDialog = OpenDialog.NONE }
+        )
+
+        OpenDialog.APP_CONFIG -> AppConfigDialog(
             onDismiss = { openDialog = OpenDialog.NONE }
         )
     }

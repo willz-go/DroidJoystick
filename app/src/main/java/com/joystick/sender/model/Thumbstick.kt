@@ -16,7 +16,7 @@ import androidx.compose.runtime.setValue
  * automatically recomposes anything reading them — no listeners or callbacks needed.
  */
 class Thumbstick(id: String, row: Int, col: Int) :
-    ControlButton(id, "thumbstick", row, col, rowSpan = 2, colSpan = 2) {
+    ControlButton(id, ControlType.THUMBSTICK, row, col, rowSpan = 2, colSpan = 2) {
 
     /** Horizontal thumb offset from centre, in pixels. Positive = right. */
     var x by mutableFloatStateOf(0f)

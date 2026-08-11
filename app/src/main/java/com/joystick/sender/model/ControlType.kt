@@ -1,28 +1,43 @@
 package com.joystick.sender.model
 
+/** Largest value a [ControlType.code] or a control's numeric id may take (uint8). */
+const val MAX_UINT8 = 255
+
 /**
- * The catalogue of control types a user can add to the grid at runtime.
+ * The registry of every control type, including the ones the user cannot add.
  *
- * This is the bridge between the "add control" dialog and the concrete model classes: the
- * dialog lists these entries, and `UIManager.addControl` switches on one to construct the
- * matching [ControlButton]. Adding a new control type means adding an entry here as well as
- * a model, a composable, and a branch in `ControlRenderer`.
+ * This serves two jobs at once:
+ *
+ *  - **The add dialog** lists the entries where [isAddable] is true, and uses [sizing] to
+ *    decide what to ask about a control's footprint.
+ *  - **The wire protocol** uses [code], a uint8 that identifies the type of a control in a
+ *    packet. Nothing streams it yet — the control payload is still to be designed — but the
+ *    codes are fixed now so that both ends can be written against them.
+ *
+ * [code] values are part of an external contract: once a receiver is written against them
+ * they must not be renumbered, and a removed type's code must not be recycled.
  *
  * @param displayName human-readable label shown in the add dialog.
- * @param idPrefix    prefix for auto-generated ids: `"switch"` yields `switch_1`, `switch_2`, …
- *                    Kept in sync with the hand-authored ids already in the default layout.
- * @param sizing      how the dialog should let the user size this control — see [Sizing].
+ * @param idPrefix    prefix for auto-generated string ids: `"switch"` yields `switch_1`, …
+ * @param tag         machine-readable tag used in the JSON layout config.
+ * @param code        uint8 type code for the binary protocol. Stable, never renumber.
+ * @param sizing      how the add dialog may size this control — see [Sizing].
+ * @param isAddable   false for types the user cannot place by hand (placeholders).
  */
 enum class ControlType(
     val displayName: String,
     val idPrefix: String,
-    val sizing: Sizing
+    val tag: String,
+    val code: Int,
+    val sizing: Sizing,
+    val isAddable: Boolean = true
 ) {
-    THUMBSTICK("Thumbstick", "thumb", Sizing.FIXED_2X2),
-    SLIDER("Slider", "slider", Sizing.LENGTH),
-    SWITCH("On/Off Switch", "switch", Sizing.SINGLE_CELL),
-    THREEWAY_SWITCH("3-Way Switch", "threeway", Sizing.SINGLE_CELL),
-    BUTTON("Push Button", "button", Sizing.SINGLE_CELL);
+    PLACEHOLDER("Empty cell", "ph", "placeholder", 0, Sizing.SINGLE_CELL, isAddable = false),
+    THUMBSTICK("Thumbstick", "thumb", "thumbstick", 1, Sizing.FIXED_2X2),
+    SLIDER("Slider", "slider", "slider", 2, Sizing.LENGTH),
+    SWITCH("On/Off Switch", "switch", "switch", 3, Sizing.SINGLE_CELL),
+    THREEWAY_SWITCH("3-Way Switch", "threeway", "threeway_switch", 4, Sizing.SINGLE_CELL),
+    BUTTON("Push Button", "button", "button", 5, Sizing.SINGLE_CELL);
 
     /**
      * How much freedom the user has over a control's footprint.
