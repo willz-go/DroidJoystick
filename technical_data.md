@@ -14,17 +14,20 @@ those controls, plus the phone's own orientation from its motion sensors, are st
 
 ### Two channels, two ports
 
-The app talks to the same host on two different ports, and only one of them exists so far:
+The app talks to the same host on three ports:
 
-| Channel | Port | Payload | Status |
+| Channel | Transport | Port | Payload |
 |---|---|---|---|
-| Rotation / head tracking | **`server_port + 1`** | OpenTrack 48-byte frame | **Working.** Streams at ~60Hz. |
-| Control values | `server_port` | To be negotiated with the receiver | **Reserved.** Nothing binds or sends to it. |
+| Rotation / head tracking | UDP | **`server_port + 1`** | OpenTrack 48-byte frame, ~60Hz |
+| Control plane | TCP | **`server_port`** | Line-based negotiation protocol |
+| Control data | UDP | **allocated by the server** | Packed control frame, ~60Hz |
 
-The base port is deliberately left alone: it is where a future handshake will agree how control
-values get sent. Only the port above it carries traffic today, and that traffic is **rotation
-only** — X, Y and Z go out as `0.0`, because the PoC drove Z from a thumbstick and control values
-belong to the other channel.
+Two independent connect actions, two independent lifecycles. The OpenTrack stream does not
+negotiate — it just starts. The control-data stream cannot start until the TCP negotiation in
+`tcp.md` has run to completion and the server has handed over a port.
+
+The rotation frame carries **rotation only**: X, Y and Z go out as `0.0`, because the PoC drove Z
+from a thumbstick and control values belong on the other channel.
 
 `PoC.bkp` remains in the tree as a reference (`.bkp` keeps it out of the Kotlin source set). Its
 sensor and networking code has now been ported; what has *not* been carried over is recentering
@@ -48,7 +51,7 @@ From `app/build.gradle.kts` and `settings.gradle.kts`:
 | UI toolkit | Jetpack Compose (`buildFeatures { compose = true }`), Material 3 1.2.0 |
 
 Dependencies: `core-ktx`, `activity-compose`, `compose.ui`, `compose.ui-graphics`, `material3`,
-and `kotlinx-coroutines-android` — the last drives the UDP send loop.
+and `kotlinx-coroutines-android` — the last drives the send loops and the TCP negotiation.
 
 No permissions were added for the sensor work: `TYPE_GAME_ROTATION_VECTOR` needs none, and
 `INTERNET` was already declared.
@@ -81,7 +84,7 @@ app/src/main/java/com/joystick/sender/
 │   ├── Orientation.kt           HORIZONTAL / VERTICAL enum (ours, not Compose's).
 │   ├── SwitchPosition.kt        SOUTH(-1) / NEUTRAL(0) / NORTH(1) lever detents.
 │   ├── ControlType.kt           Registry of ALL types: uint8 codes, sizing, isAddable.
-│   ├── Thumbstick.kt            2x2 self-centering 2-axis stick. Holds x, y in pixels.
+│   ├── Thumbstick.kt            2x2 self-centering stick. Raw pixels + normalized -100..100.
 │   ├── Slider.kt                Latching 1-axis control. Holds currentValue in min..max.
 │   ├── SwitchButton.kt          2-position latching lever. Holds isOn.
 │   ├── ThreewaySwitch.kt        3-position latching lever. Holds a SwitchPosition.
@@ -100,7 +103,13 @@ app/src/main/java/com/joystick/sender/
 │   ├── ServerConfig.kt          Globals: server_ip, server_port, openTrackPort.
 │   ├── OpenTrackPacket.kt       Pure function: six doubles -> 48 little-endian bytes.
 │   ├── UdpSender.kt             Socket lifecycle and send. Knows nothing about payloads.
-│   └── RotationStreamer.kt      The ~60Hz loop, connect/disconnect, StreamState.
+│   ├── RotationStreamer.kt      The ~60Hz loop, connect/disconnect, StreamState.
+│   ├── control/
+│   │   └── ControlSchema.kt     Field list, the JSON descriptor, and the binary frame.
+│   └── tcp/
+│       ├── ProtocolMessages.kt  The wire vocabulary. Half of a contract with the server.
+│       ├── NegotiationState.kt  The client state machine from tcp.md.
+│       └── StreamNegotiator.kt  Runs the negotiation, then the control-data stream.
 │
 └── ui/
     ├── DashboardScreen.kt       The grid: turns (row, col, span) into absolute placement.
@@ -645,22 +654,106 @@ but the intent is remembered, so returning to the app resumes streaming without 
 
 ---
 
-## 9. Not implemented yet
+## 9. The control plane and the control-data stream
+
+Implements the state machine in **`tcp.md`**, which is the authoritative protocol document and
+the contract the server must match. This section covers only how the app realises it.
+
+### Shape — one linear coroutine, not an event dispatcher
+
+`StreamNegotiator` writes the whole protocol as **straight-line code with suspending waits**,
+because the protocol is strictly sequential: every step waits for one specific reply before the
+next. The result reads like the flow in `tcp.md`, and each retry/timeout rule sits at the step it
+governs instead of being scattered across event handlers.
+
+A second coroutine does nothing but read TCP lines into a `Channel`. That split is what makes
+`ORPHANED` cheap: reaching end-of-stream **is** the orphan signal — there is no other way to learn
+a TCP peer has gone without writing to it — so the reader cancels the session and every suspended
+wait unwinds at once.
+
+`awaitLine(timeout, predicate)` discards non-matching lines. Safe precisely because the protocol is
+sequential: at any point exactly one reply is expected and anything else is stale or unsolicited.
+
+### The schema step — an addition to the original spec
+
+`tcp.md` originally went straight from `PORT_CONFIRMED` to the readiness query. `SENDING_SCHEMA`
+was inserted between them because the data frame is a packed binary blob with **no per-field tags**
+— which is what keeps it to 15 bytes — so the server can only decode it if told the field order and
+sizes first. Placing it before the readiness query means "are you ready?" carries its natural
+meaning: *ready to receive the layout I just described.*
+
+### The frame
+
+Header is `version:u8, fieldCount:u8, sequence:u16`, then fields packed with no padding, all
+little-endian to match the OpenTrack frame. The sequence number wraps and exists so the server can
+spot drops and reordering, which UDP guarantees neither way.
+
+One control is not always one field: a **thumbstick contributes two** (x, y). Hence the schema is a
+flat list of *fields*. Ordering is by owning control's numeric id then axis — deterministic, not
+dependent on list insertion order. Full layout and a worked example are in `tcp.md` §4.
+
+This is what forced a model change: `Thumbstick` stored only raw pixel offsets, and normalization
+to −100..100 lived in the composable, because the travel limit depends on the tile's measured size.
+The gesture handler now writes `normalizedX`/`normalizedY` back to the model — it computes that
+limit anyway to clamp the drag — and the readout reads them too. **One derivation, so the display
+can never disagree with the wire.**
+
+### The snapshot rule, and its consequence
+
+A `ControlSchema` is built once at negotiation time and holds references to the exact control
+objects it described. Controls added later are not streamed; controls deleted later keep reporting
+their last value. The frame layout the server was told about must not change underneath it, so
+**editing the dashboard requires a reconnect to take effect.** This is a real limitation, recorded
+in `tcp.md` §6, not an oversight.
+
+### Failure handling
+
+| Situation | State | Action |
+|---|---|---|
+| Cannot connect / no `HELLO_ACK` / no port offer | `INITIAL` | Reason in `statusMessage`; nothing to tear down server-side |
+| Test payloads unanswered, or `PORT_FAILED` | `PORT_FAILED` | Send `STOP` so the server frees the port immediately rather than waiting out its own timeout |
+| Schema or readiness query unanswered | `STREAM_STOPPING` | Send `STOP`, drop TCP, reset |
+| TCP drops at any point | `ORPHANED` | Stop UDP, clean up |
+| Server offers `server_port + 1` | `INITIAL` | **Rejected** — the rotation stream already owns it, and two frame formats on one port would interleave |
+
+The terminal state stays readable so the menu can show what happened; the machine is functionally
+at `INITIAL` with no sockets and no intent.
+
+### Teardown does not join
+
+`stopSession` cancels the coroutines but deliberately **does not wait** for them. Cancellation
+alone cannot interrupt a thread parked in a blocking socket call — `Socket.connect` can sit there
+for the full 5s timeout — so joining from the main thread would risk an ANR every time the user
+disconnects during a slow connect. Closing the socket is what actually unblocks that thread; the
+cancelled coroutine unwinds on its own, and any write it attempts on the way out is absorbed by
+`send`'s `runCatching`.
+
+### Backgrounding renegotiates
+
+Unlike the OpenTrack stream, which simply restarts, a TCP session **cannot resume**: the server
+frees the allocated UDP port on teardown, so `onResume` runs the full handshake from the beginning.
+Intent survives; the session does not.
+
+---
+
+## 10. Not implemented yet
 
 | Item | Current state | What's needed |
 |---|---|---|
-| **Control value transmission** | The two uint8 numbering schemes exist; nothing is sent. `server_port` is reserved and unbound. | Design the packet, then the handshake on `server_port` that publishes the layout (`configToJson()`) before values start flowing. |
+| **The server side** | Nothing exists. The app implements its half of `tcp.md` and has never spoken to a real peer. | Write `server-program` against `tcp.md`, which is now the full contract including the wire vocabulary and frame layout. |
+| **Live re-negotiation on layout change** | The schema is a snapshot; controls added after connecting are not streamed, and deleted ones keep reporting their last value. | Detect a layout change while `STREAMING` and either resend `SCHEMA` or force a reconnect. See `tcp.md` §6. |
 | **Control labels** | No control carries a display name; tiles show only a numeric readout. | Add a `label` field to `ControlButton` and render it. Matters most for the button and switches, whose function is not visually self-evident. |
 | **Reconfiguring a control** | The "Change configuration" action exists in the edit dialog but is disabled. | Decide what is editable per type (slider range and length, ids, labels) and reuse `AddControlDialog`'s size logic. |
 | **Moving a control** | Not possible; a control can only be deleted and re-added elsewhere. | Drag-to-move, reusing `canPlace` — but note the id must follow the control, since the receiver keys on it. |
 | **Layout persistence** | Layout edits are lost on restart; `initializeEmptyGrid()` always rebuilds the default. | `configToJson()` is the start of a serialization format; `UIManager` is the seam for loading one back. |
-| **Connect to server** | Menu entry exists but is disabled. This is the *negotiation* channel on `server_port`, distinct from "Connect to OpenTrack". | Depends on the control packet design above. |
 | **Profile management** | Menu entry exists but is disabled. | Undefined — no decision yet on what it covers. |
+| **Authentication** | `willzed` identifies the client; it does not authorize it. Anything that speaks the protocol is accepted. | Undecided whether it matters on a LAN. |
 | **Recentering rotation** | Not ported. The PoC's "Reset Rotation" captured the current angles as offsets so the pose became `(0,0,0)`. | Deliberately skipped. `RotationSource` is where the offsets would go back. |
 | **Landscape axis remapping** | Angles are relative to the device's natural orientation, so pitch/roll are swapped versus the PoC. | `remapCoordinateSystem` from the display rotation — see the caveat in §8. Needs on-device tuning. |
 | **Settings persistence** | `server_ip`, `server_port` and `rotationNoiseThreshold` are process-lifetime globals. | Back them with `SharedPreferences` or DataStore so they survive a restart. |
 | **State survival** | `UIManager` is a plain Activity field. | Layout edits and control values are lost on configuration change or process death. A `ViewModel` or `rememberSaveable` would fix it if that matters. |
-| **Uniform value access** | Each discrete control exposes its own `value: Int`, but there is no common interface across *all* control types. | Once the packet format is decided, either add an abstract accessor to `ControlButton` or have the network layer dispatch on type. |
+| **Uniform value access** | `ControlSchema` dispatches on concrete type to build its fields; there is still no common accessor on `ControlButton`. | Only worth doing if something other than the schema builder needs it. |
+| **Sub-unit slider precision** | Values are sent as rounded integers, so a slider ranged much narrower than 1 unit quantizes. | The `scale` field in the schema exists for exactly this; nothing sets it to anything but 1 yet. |
 
 Every control type now has a working implementation. Adding a *new* one means four steps: a model
 in `model/`, a composable in `ui/controls/`, one branch in the `when` in `ControlRenderer.kt`, and
@@ -668,7 +761,7 @@ an entry in `ControlType` so it appears in the add dialog.
 
 ---
 
-## 10. The parked proof of concept — `PoC.bkp`
+## 11. The parked proof of concept — `PoC.bkp`
 
 A complete, previously-working **Activity + classic Android Views** implementation (no Compose).
 It is the reference for the networking and sensor work still to come. Key contents:
@@ -715,10 +808,10 @@ second, different packet format is needed alongside it.
 
 ---
 
-## 11. Verification
+## 12. Verification
 
 `./gradlew :app:assembleDebug --offline` completes with no errors or warnings, producing
-`app/build/outputs/apk/debug/app-debug.apk`. All 35 source files compile into the expected package
+`app/build/outputs/apk/debug/app-debug.apk`. All 39 source files compile into the expected package
 structure.
 
 ### What has actually been checked
@@ -729,6 +822,20 @@ run standalone on the JVM and the bytes inspected. It produces exactly 48 bytes,
 both the byte order and that `ByteBuffer.order()` is honoured by `putDouble`. Reading the buffer
 back little-endian recovers `X, Y, Z, Yaw, Pitch, Roll` in order. This matters because a byte-order
 mistake here produces plausible-looking garbage on the receiver rather than an error.
+
+**The control frame layout.** The same standalone approach applied to a frame matching the default
+grid: 7 fields, 15 bytes. Writing `version=1, fieldCount=7, sequence=258`, thumb `(-100, 75)`,
+throttle `0`, pitch `-100`, button `1`, switch `0`, three-way `-1` produces
+
+```
+01 07 02 01 9C FF 4B 00 00 00 9C FF 01 00 FF
+```
+
+Sequence 258 encodes as `02 01` and `-100` as `9C FF`, both little-endian; the signed `i8` `-1` is
+`FF`; the buffer position after all writes equals `frameBytes`; and reading each field back at the
+offset the schema advertises (4, 6, 8, 10, 12, 13, 14) recovers every value. This matters because
+mixing 1- and 2-byte fields in one packed buffer misaligns silently — the server would decode
+plausible numbers from the wrong bytes.
 
 **The free-space math**, hand-checked against the default layout: 19 free cells, and from the empty
 cell at (0, 5) `maxColSpanAt` = 3 (c5-c7), `maxRowSpanAt(colSpan=1)` = 3 (r0-r2, blocked by
@@ -741,6 +848,10 @@ cell at (0, 5) `maxColSpanAt` = 3 (c5-c7), `maxRowSpanAt(colSpan=1)` = 3 (r0-r2,
 emulator, and the sensor and networking paths in particular cannot be meaningfully tested without
 hardware and a receiver:
 
+- **the entire TCP negotiation.** No server exists, so not one message in `tcp.md` has ever been
+  exchanged with a real peer. Every timeout, retry count and state transition is untested. This is
+  the largest untested surface in the project by far, and the first thing a `server-program` will
+  expose;
 - **the rotation stream end to end** — whether OpenTrack actually receives and interprets the
   frames, and whether the sensor produces sensible angles at all;
 - **the landscape axis behaviour** described in §8, which is the single most likely thing to be

@@ -18,6 +18,8 @@ import androidx.compose.ui.unit.sp
 import com.joystick.sender.net.RotationStreamer
 import com.joystick.sender.net.StreamState
 import com.joystick.sender.net.isServerConfigured
+import com.joystick.sender.net.tcp.NegotiationState
+import com.joystick.sender.net.tcp.StreamNegotiator
 
 /**
  * The app's main menu, opened from the "..." overlay button.
@@ -33,6 +35,7 @@ import com.joystick.sender.net.isServerConfigured
 @Composable
 fun OptionsMenuDialog(
     streamer: RotationStreamer,
+    negotiator: StreamNegotiator,
     onServerConfig: () -> Unit,
     onAppConfig: () -> Unit,
     onDismiss: () -> Unit
@@ -48,10 +51,20 @@ fun OptionsMenuDialog(
             onClick = onServerConfig
         )
         MenuItem(
-            label = "Connect to server",
-            detail = "Not implemented yet",
-            enabled = false,
-            onClick = { }
+            label = if (negotiator.isConnected) "Disconnect from server" else "Connect to server",
+            detail = negotiator.statusMessage.ifBlank { negotiator.state.label },
+            detailColor = if (negotiator.state == NegotiationState.PORT_FAILED ||
+                negotiator.state == NegotiationState.ORPHANED
+            ) {
+                MaterialTheme.colorScheme.error
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            // Disconnecting must stay possible even if the config was cleared mid-session.
+            enabled = negotiator.isConnected || isServerConfigured,
+            onClick = {
+                if (negotiator.isConnected) negotiator.disconnect() else negotiator.connect()
+            }
         )
         MenuItem(
             label = if (streaming) "Disconnect from OpenTrack" else "Connect to OpenTrack",

@@ -11,6 +11,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import com.joystick.sender.layout.UIManager
 import com.joystick.sender.net.RotationStreamer
+import com.joystick.sender.net.tcp.StreamNegotiator
 import com.joystick.sender.sensor.RotationSource
 import com.joystick.sender.ui.DashboardScreen
 import com.joystick.sender.ui.OptionsButton
@@ -44,11 +45,18 @@ class MainActivity : ComponentActivity() {
     /** Owns the OpenTrack stream and its coroutine scope; driven by the callbacks below. */
     private lateinit var rotationStreamer: RotationStreamer
 
+    /**
+     * Owns the TCP control plane and the negotiated control-data stream. Independent of
+     * [rotationStreamer] — different transport, different port, separate connect action.
+     */
+    private lateinit var streamNegotiator: StreamNegotiator
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         rotationSource = RotationSource(this)
         rotationStreamer = RotationStreamer(rotationSource)
+        streamNegotiator = StreamNegotiator(uiManager)
 
         // A joystick dashboard only makes sense held sideways. USER_LANDSCAPE lets the
         // operator pick either of the two landscape directions but blocks portrait.
@@ -66,6 +74,7 @@ class MainActivity : ComponentActivity() {
                         // tile and wins the hit test against it.
                         OptionsButton(
                             streamer = rotationStreamer,
+                            negotiator = streamNegotiator,
                             modifier = Modifier.align(Alignment.TopEnd)
                         )
                     }
@@ -74,23 +83,31 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Resumes the OpenTrack stream if the user had connected before backgrounding. */
+    /**
+     * Resumes whatever the user had connected before backgrounding.
+     *
+     * The OpenTrack stream simply restarts; the TCP session cannot, and renegotiates from
+     * the beginning, because the server frees the allocated UDP port on teardown.
+     */
     override fun onResume() {
         super.onResume()
         rotationStreamer.onForeground()
+        streamNegotiator.onForeground()
     }
 
     /**
-     * Releases the sensor and the socket while backgrounded. The user's intent to stream is
-     * remembered, so [onResume] picks it back up without them reconnecting.
+     * Releases sensors and sockets while backgrounded. Both connections remember that the
+     * user wanted them, so [onResume] brings them back without any further interaction.
      */
     override fun onPause() {
         super.onPause()
         rotationStreamer.onBackground()
+        streamNegotiator.onBackground()
     }
 
     override fun onDestroy() {
         super.onDestroy()
         rotationStreamer.shutdown()
+        streamNegotiator.shutdown()
     }
 }

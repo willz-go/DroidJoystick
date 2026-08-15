@@ -56,8 +56,8 @@ fun CustomThumbstick(stick: Thumbstick) {
                 detectDragGestures(
                     onDragStart = { },
                     // Spring back to centre when the finger lifts or the gesture is stolen.
-                    onDragEnd = { stick.x = 0f; stick.y = 0f },
-                    onDragCancel = { stick.x = 0f; stick.y = 0f },
+                    onDragEnd = { stick.recenter() },
+                    onDragCancel = { stick.recenter() },
                     onDrag = { change, dragAmount ->
                         // Claim the event so no ancestor scrolls/pans while we drag.
                         change.consume()
@@ -70,6 +70,15 @@ fun CustomThumbstick(stick: Thumbstick) {
                         // Square constraint: clamp X and Y completely independently.
                         stick.x = (stick.x + dragAmount.x).coerceIn(-maxExtentPx, maxExtentPx)
                         stick.y = (stick.y + dragAmount.y).coerceIn(-maxExtentPx, maxExtentPx)
+
+                        // Normalize here, where the travel limit is known, so the model
+                        // carries a value the readout and the network layer can both use
+                        // without either re-deriving the tile geometry. Y is inverted so
+                        // "pushed up" reads positive to the operator.
+                        if (maxExtentPx > 0f) {
+                            stick.normalizedX = (stick.x / maxExtentPx * 100).toInt()
+                            stick.normalizedY = -(stick.y / maxExtentPx * 100).toInt()
+                        }
                     }
                 )
             }
@@ -101,15 +110,10 @@ fun CustomThumbstick(stick: Thumbstick) {
         }
 
         // ---- Readout ------------------------------------------------------------
-        // Normalize the raw pixel offset into a -100..100 pair for display. Note the Y sign
-        // flip: the model stores screen coordinates (down is positive) but an operator
-        // expects "stick pushed up" to read positive.
-        val maxExtentPx = with(density) { (radiusDp - THUMB_RADIUS).toPx() }
-        val normX = if (maxExtentPx > 0) (stick.x / maxExtentPx * 100).toInt() else 0
-        val normY = if (maxExtentPx > 0) -(stick.y / maxExtentPx * 100).toInt() else 0
-
+        // Reads the normalized pair the gesture handler stored, rather than re-deriving it
+        // from pixels here. One derivation, so the display can never disagree with the wire.
         Text(
-            text = "(${normX}, ${normY})",
+            text = "(${stick.normalizedX}, ${stick.normalizedY})",
             modifier = Modifier.align(Alignment.BottomStart).padding(4.dp),
             fontSize = 8.sp,
             color = Color.White.copy(alpha = 0.5f)

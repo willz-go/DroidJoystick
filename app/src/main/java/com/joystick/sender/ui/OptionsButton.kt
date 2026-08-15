@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.joystick.sender.net.RotationStreamer
+import com.joystick.sender.net.tcp.StreamNegotiator
 import com.joystick.sender.ui.dialogs.AppConfigDialog
 import com.joystick.sender.ui.dialogs.OptionsMenuDialog
 import com.joystick.sender.ui.dialogs.ServerConfigDialog
@@ -38,7 +39,11 @@ private enum class OpenDialog { NONE, MENU, SERVER_CONFIG, APP_CONFIG }
  * so it has to be reachable without stealing much of the tile it covers.
  */
 @Composable
-fun OptionsButton(streamer: RotationStreamer, modifier: Modifier = Modifier) {
+fun OptionsButton(
+    streamer: RotationStreamer,
+    negotiator: StreamNegotiator,
+    modifier: Modifier = Modifier
+) {
     var openDialog by remember { mutableStateOf(OpenDialog.NONE) }
 
     Box(
@@ -61,6 +66,7 @@ fun OptionsButton(streamer: RotationStreamer, modifier: Modifier = Modifier) {
         // line updates in place.
         OpenDialog.MENU -> OptionsMenuDialog(
             streamer = streamer,
+            negotiator = negotiator,
             onServerConfig = { openDialog = OpenDialog.SERVER_CONFIG },
             onAppConfig = { openDialog = OpenDialog.APP_CONFIG },
             onDismiss = { openDialog = OpenDialog.NONE }
