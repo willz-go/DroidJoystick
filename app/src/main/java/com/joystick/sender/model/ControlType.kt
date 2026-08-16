@@ -37,7 +37,14 @@ enum class ControlType(
     SLIDER("Slider", "slider", "slider", 2, Sizing.LENGTH),
     SWITCH("On/Off Switch", "switch", "switch", 3, Sizing.SINGLE_CELL),
     THREEWAY_SWITCH("3-Way Switch", "threeway", "threeway_switch", 4, Sizing.SINGLE_CELL),
-    BUTTON("Push Button", "button", "button", 5, Sizing.SINGLE_CELL);
+    BUTTON("Push Button", "button", "button", 5, Sizing.SINGLE_CELL),
+
+    /**
+     * Device orientation as three axes. Single cell, but the only 1x1 control that
+     * contributes more than one field — yaw, pitch and roll. Placing one disables
+     * OpenTrack forwarding, since the rotation data becomes a controller input.
+     */
+    SENSOR("Sensor", "sensor", "sensor", 6, Sizing.SINGLE_CELL);
 
     /**
      * How much freedom the user has over a control's footprint.

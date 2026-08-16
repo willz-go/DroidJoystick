@@ -3,6 +3,9 @@ package com.joystick.sender.net.control
 import com.joystick.sender.model.ControlButton
 import com.joystick.sender.model.PlaceholderButton
 import com.joystick.sender.model.RegularButton
+import com.joystick.sender.model.SENSOR_AXIS_MAX
+import com.joystick.sender.model.SENSOR_AXIS_MIN
+import com.joystick.sender.model.SensorControl
 import com.joystick.sender.model.Slider
 import com.joystick.sender.model.SwitchButton
 import com.joystick.sender.model.ThreewaySwitch
@@ -30,8 +33,9 @@ enum class FieldFormat(val wireName: String, val byteCount: Int) {
 /**
  * One streamed value.
  *
- * A control is not always one field: a thumbstick contributes two (x and y), which is why
- * the schema is a flat list of *fields* rather than a list of controls.
+ * A control is not always one field: a thumbstick contributes two (x and y) and a
+ * SensorControl contributes three (yaw, pitch, roll), which is why the schema is a flat list
+ * of *fields* rather than a list of controls.
  *
  * [read] closes over the control instance, so the schema keeps the exact objects it
  * described alive and reads their live values every frame.
@@ -39,7 +43,8 @@ enum class FieldFormat(val wireName: String, val byteCount: Int) {
  * @param name      human-readable, e.g. `thumb_1.x`. For diagnostics only.
  * @param numericId uint8 of the owning control.
  * @param typeCode  uint8 [com.joystick.sender.model.ControlType] code of the owning control.
- * @param axis      0 for single-value controls; 0 = x and 1 = y for a thumbstick.
+ * @param axis      0 for single-value controls; 0 = x and 1 = y for a thumbstick;
+ *                  0 = yaw, 1 = pitch, 2 = roll for a sensor.
  * @param scale     divide the raw integer by this to recover the real value. **RESERVED —
  *                  must be 1.** It exists so a finer-grained control can be added later
  *                  without a new frame version, but the mechanism is only half-built:
@@ -172,7 +177,7 @@ fun buildControlSchema(controls: List<ControlButton>): ControlSchema {
 /** Expands one control into the field(s) it contributes. */
 private fun fieldsFor(control: ControlButton): List<ControlField> = when (control) {
 
-    // The only multi-field control: one axis each for x and y.
+    // Multi-field: one axis each for x and y. (SensorControl is the other one.)
     is Thumbstick -> listOf(
         axisField(control, "x", axis = 0) { control.normalizedX },
         axisField(control, "y", axis = 1) { control.normalizedY }
@@ -194,12 +199,37 @@ private fun fieldsFor(control: ControlButton): List<ControlField> = when (contro
         )
     )
 
+    // Three fields from one cell. Values are axis positions over the full i16 range, not
+    // angles — see SensorControl. Axis 0/1/2 mirrors the thumbstick's 0/1 convention.
+    is SensorControl -> listOf(
+        sensorField(control, "yaw", axis = 0) { control.yawAxis },
+        sensorField(control, "pitch", axis = 1) { control.pitchAxis },
+        sensorField(control, "roll", axis = 2) { control.rollAxis }
+    )
+
     is SwitchButton -> listOf(discreteField(control, FieldFormat.U8, 0, 1) { control.value })
     is RegularButton -> listOf(discreteField(control, FieldFormat.U8, 0, 1) { control.value })
     is ThreewaySwitch -> listOf(discreteField(control, FieldFormat.I8, -1, 1) { control.value })
 
     else -> emptyList()
 }
+
+private fun sensorField(
+    control: ControlButton,
+    suffix: String,
+    axis: Int,
+    read: () -> Int
+) = ControlField(
+    name = "${control.id}.$suffix",
+    numericId = control.numericId,
+    typeCode = control.typeCode,
+    axis = axis,
+    format = FieldFormat.I16,
+    scale = 1,
+    min = SENSOR_AXIS_MIN,
+    max = SENSOR_AXIS_MAX,
+    read = read
+)
 
 private fun axisField(
     control: ControlButton,

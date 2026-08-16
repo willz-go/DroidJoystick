@@ -27,15 +27,23 @@ import com.joystick.sender.net.tcp.StreamNegotiator
  * Disabled entries are shown dimmed rather than hidden, so the menu's intended shape is
  * visible and entries do not shuffle around as they get built.
  *
- * Note the two distinct connection entries: **"Connect to server"** is the future
- * negotiation channel on `server_port`, still unimplemented, while **"Connect to OpenTrack"**
- * starts the rotation stream on `server_port + 1`. They are separate destinations on
- * separate ports and are deliberately not merged into one action.
+ * Note the two distinct connection entries: **"Connect to server"** is the control channel
+ * on `server_port`, while **"Connect to OpenTrack"** starts the rotation stream on
+ * `server_port + 1`. They are separate destinations on separate ports and are deliberately
+ * not merged into one action.
+ *
+ * ## OpenTrack is locked out by a SensorControl
+ *
+ * When the dashboard carries a sensor control, the device's rotation is a controller input
+ * and the app will not also forward it to OpenTrack. The entry stays visible but disabled,
+ * with a line saying why — hiding it would leave the operator wondering where it went.
+ * Nothing technical prevents both; it is a deliberate product rule.
  */
 @Composable
 fun OptionsMenuDialog(
     streamer: RotationStreamer,
     negotiator: StreamNegotiator,
+    rotationUsedAsControl: Boolean,
     onServerConfig: () -> Unit,
     onAppConfig: () -> Unit,
     onDismiss: () -> Unit
@@ -68,15 +76,20 @@ fun OptionsMenuDialog(
         )
         MenuItem(
             label = if (streaming) "Disconnect from OpenTrack" else "Connect to OpenTrack",
-            detail = streamStatusText(state, streaming),
-            detailColor = if (state is StreamState.Failed) {
+            detail = if (rotationUsedAsControl) {
+                "Unavailable: rotation data is being used as a controller"
+            } else {
+                streamStatusText(state, streaming)
+            },
+            detailColor = if (state is StreamState.Failed || rotationUsedAsControl) {
                 MaterialTheme.colorScheme.error
             } else {
                 MaterialTheme.colorScheme.onSurfaceVariant
             },
-            // Without a target there is nothing to connect to, but disconnecting must always
-            // be possible even if the config has since been cleared.
-            enabled = streaming || isServerConfigured,
+            // A sensor control on the dashboard takes the rotation data, and the two are not
+            // allowed to share it. Otherwise: nothing to connect to without a target, but
+            // disconnecting must stay possible even if the config was cleared mid-session.
+            enabled = !rotationUsedAsControl && (streaming || isServerConfigured),
             onClick = {
                 if (streaming) streamer.disconnect() else streamer.connect()
             }

@@ -42,6 +42,7 @@ private enum class OpenDialog { NONE, MENU, SERVER_CONFIG, APP_CONFIG }
 fun OptionsButton(
     streamer: RotationStreamer,
     negotiator: StreamNegotiator,
+    rotationUsedAsControl: Boolean,
     modifier: Modifier = Modifier
 ) {
     var openDialog by remember { mutableStateOf(OpenDialog.NONE) }
@@ -67,6 +68,7 @@ fun OptionsButton(
         OpenDialog.MENU -> OptionsMenuDialog(
             streamer = streamer,
             negotiator = negotiator,
+            rotationUsedAsControl = rotationUsedAsControl,
             onServerConfig = { openDialog = OpenDialog.SERVER_CONFIG },
             onAppConfig = { openDialog = OpenDialog.APP_CONFIG },
             onDismiss = { openDialog = OpenDialog.NONE }

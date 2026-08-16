@@ -7,6 +7,7 @@ import com.joystick.sender.layout.UIManager
 import com.joystick.sender.net.UdpSender
 import com.joystick.sender.net.control.ControlSchema
 import com.joystick.sender.net.control.buildControlSchema
+import com.joystick.sender.sensor.RotationSource
 import com.joystick.sender.net.isServerConfigured
 import com.joystick.sender.net.openTrackPort
 import com.joystick.sender.net.server_ip
@@ -47,6 +48,27 @@ private const val QUERY_ATTEMPTS = 3
 private const val FRAME_INTERVAL_MS = 16L
 
 /**
+ * How long to wait for `LAYOUT` or `NO_LAYOUT` after `HELLO_ACK`.
+ *
+ * A server implementing the layout exchange always answers, so this only ever elapses for
+ * one that does not — in which case we keep the dashboard we already have and carry on.
+ */
+private const val LAYOUT_TIMEOUT_MS = 5_000L
+
+/**
+ * Pause before reconnecting after the server drops us mid-session.
+ *
+ * That is how a layout push lands: the server has no way to re-lay-out a live session, so
+ * it ends the session and we come straight back to pick up the new dashboard. Short enough
+ * to feel like one action to the operator, long enough that the server has finished tearing
+ * the old session down and freed the UDP port.
+ */
+private const val RECONNECT_DELAY_MS = 900L
+
+/** Consecutive failed reconnects before giving up, so a dead server is not hammered. */
+private const val MAX_RECONNECT_ATTEMPTS = 5
+
+/**
  * Runs the stream negotiation state machine defined in `tcp.md`.
  *
  * ## Shape
@@ -71,7 +93,10 @@ private const val FRAME_INTERVAL_MS = 16L
  * The OpenTrack rotation stream is a separate mechanism on `server_port + 1` and is
  * untouched by any of this — the two run independently.
  */
-class StreamNegotiator(private val uiManager: UIManager) {
+class StreamNegotiator(
+    private val uiManager: UIManager,
+    private val rotationSource: RotationSource? = null
+) {
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
@@ -86,6 +111,9 @@ class StreamNegotiator(private val uiManager: UIManager) {
 
     /** User intent, which survives backgrounding. Distinct from whether a session is live. */
     private var wantsToConnect = false
+
+    /** Consecutive reconnect attempts, reset once a session reaches STREAMING. */
+    private var reconnectAttempts = 0
 
     /** Where the machine is. Observable so the menu can show it. */
     var state: NegotiationState by mutableStateOf(NegotiationState.INITIAL)
@@ -108,6 +136,7 @@ class StreamNegotiator(private val uiManager: UIManager) {
             return
         }
         wantsToConnect = true
+        reconnectAttempts = 0
         startSession()
     }
 
@@ -161,6 +190,7 @@ class StreamNegotiator(private val uiManager: UIManager) {
             try {
                 if (!openControlChannel(host, controlPort)) return@launch
                 if (!sayHello()) return@launch
+                if (!exchangeLayout()) return@launch
 
                 val dataPort = requestPort(host) ?: return@launch
                 if (!testPort(host, dataPort)) return@launch
@@ -236,6 +266,38 @@ class StreamNegotiator(private val uiManager: UIManager) {
             state = NegotiationState.ORPHANED
             statusMessage = "TCP connection dropped"
             dataSender.close()
+            scheduleReconnect()
+        }
+    }
+
+    /**
+     * Comes back after the server drops us, provided the user still wants to be connected.
+     *
+     * This is what makes a layout push a single action. Protocol v1 carries a layout only
+     * between HELLO_ACK and REQUEST_STREAM, so the server cannot re-lay-out a live session;
+     * it ends the session instead, and this brings us straight back onto the new dashboard
+     * without the operator touching the phone.
+     *
+     * Bounded, because the same path is taken when the server has genuinely gone away, and
+     * an unbounded retry would sit there burning battery against a host that is not coming
+     * back. The counter resets as soon as a session reaches STREAMING.
+     */
+    private fun scheduleReconnect() {
+        if (!wantsToConnect) return
+
+        if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+            statusMessage = "Connection lost — gave up after $MAX_RECONNECT_ATTEMPTS attempts"
+            wantsToConnect = false
+            return
+        }
+
+        reconnectAttempts++
+        val attempt = reconnectAttempts
+        scope.launch {
+            delay(RECONNECT_DELAY_MS)
+            if (!wantsToConnect) return@launch
+            statusMessage = "Reconnecting ($attempt/$MAX_RECONNECT_ATTEMPTS)"
+            startSession()
         }
     }
 
@@ -247,6 +309,61 @@ class StreamNegotiator(private val uiManager: UIManager) {
             return false
         }
         return true
+    }
+
+    /**
+     * Receives the server's dashboard, applies it, and answers exactly once.
+     *
+     * Sits between HELLO_ACK and REQUEST_STREAM because everything downstream depends on
+     * which controls exist — the numeric ids in the frame, the field count, every byte
+     * offset. Applying the layout first means the `SCHEMA` we send back is derived from the
+     * server's own layout by construction, so the two cannot disagree.
+     *
+     * **Application is atomic**: the payload is parsed and fully validated before the
+     * dashboard is touched, so a rejected layout leaves the screen exactly as it was.
+     *
+     * **A rejection is not fatal.** We carry on with our existing dashboard and the frame
+     * description we eventually send will describe *that*. The server is expected to STOP
+     * if it cannot work with a screen it did not design.
+     *
+     * @return false only if the session itself should end.
+     */
+    private suspend fun exchangeLayout(): Boolean {
+        state = NegotiationState.APPLYING_LAYOUT
+        statusMessage = "Waiting for a layout"
+
+        val line = awaitLine(LAYOUT_TIMEOUT_MS) {
+            val verb = Protocol.verb(it)
+            verb == Protocol.LAYOUT || verb == Protocol.NO_LAYOUT
+        }
+
+        // A server that predates this exchange simply never answers. Keeping our own
+        // dashboard and continuing is what lets an old server still work.
+        if (line == null) {
+            statusMessage = "No layout offered; keeping the current dashboard"
+            return true
+        }
+
+        if (Protocol.verb(line) == Protocol.NO_LAYOUT) {
+            statusMessage = "Server has no layout; keeping the current dashboard"
+            return true
+        }
+
+        when (val result = parseLayout(Protocol.argument(line), rotationSource)) {
+            is LayoutResult.Rejected -> {
+                // Nothing has been touched: the dashboard is still whatever it was.
+                send(Protocol.layoutRejected(result.code, result.detail))
+                statusMessage = "Layout rejected: ${result.code}"
+                return true
+            }
+
+            is LayoutResult.Valid -> {
+                uiManager.applyLayout(result.controls)
+                send(Protocol.LAYOUT_ACK)
+                statusMessage = "Applied layout '${result.name}' (${result.controls.size} controls)"
+                return true
+            }
+        }
     }
 
     /** Asks for a stream and waits for the server's allocated port. */
@@ -356,6 +473,9 @@ class StreamNegotiator(private val uiManager: UIManager) {
     /** The data plane. Runs until cancelled or the control channel drops. */
     private suspend fun stream(schema: ControlSchema) {
         state = NegotiationState.STREAMING
+        // Getting this far means the server is healthy, so a later drop starts counting
+        // from scratch rather than inheriting attempts from an earlier bad patch.
+        reconnectAttempts = 0
         statusMessage = "Streaming ${schema.fields.size} fields to ${server_ip}"
 
         var sequence = 0

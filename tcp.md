@@ -32,6 +32,10 @@ framing because the control plane is low-rate and rarely used, and driving eithe
 |---|---|---|
 | App → Server | `HELLO willzed` | Identification on connect |
 | Server → App | `HELLO_ACK` | Client accepted |
+| Server → App | `LAYOUT {json}` | Dashboard to render — see `layout_description.md` |
+| Server → App | `NO_LAYOUT` | Nothing to push; keep the current dashboard |
+| App → Server | `LAYOUT_ACK` | Validated and applied |
+| App → Server | `LAYOUT_REJECTED <code> [detail]` | Nothing applied; previous dashboard kept |
 | App → Server | `REQUEST_STREAM` | Asking for a UDP port |
 | Server → App | `PORT <n>` | **The port the server actually allocated.** Any valid port; not a fixed value |
 | App → Server (**UDP**) | `TEST willzed` | Reachability probe on the allocated port |
@@ -52,6 +56,8 @@ The identity token `willzed` appears in exactly two places: the TCP `HELLO` and 
 |---|---|
 | TCP connect timeout | 5000 ms |
 | `HELLO_ACK` / `PORT` timeout | 5000 ms |
+| `LAYOUT` / `NO_LAYOUT` wait after `HELLO_ACK` | 5000 ms, then keep the current dashboard |
+| Reconnect delay after the server drops us | 900 ms, max 5 consecutive attempts |
 | Retry interval (test, schema, ready) | 500 ms |
 | `TEST` attempts | **4 total** |
 | `SCHEMA` attempts | 3 total |
@@ -65,6 +71,11 @@ The identity token `willzed` appears in exactly two places: the TCP `HELLO` and 
 * **`INITIAL_STATE`**: Application started, no TCP connection. The baseline, and where every
   failure path ends up.
 * **`SAY_HELLO`**: TCP (CHANNEL 1) connected. App sends the initial handshake message.
+* **`APPLYING_LAYOUT`**: App received `HELLO_ACK` and is waiting for `LAYOUT` or
+  `NO_LAYOUT`. A valid layout is applied atomically and answered with `LAYOUT_ACK`; an
+  invalid one is answered `LAYOUT_REJECTED <code>` and leaves the dashboard untouched.
+  Silence for 5s means an older server, and the app carries on with its own dashboard.
+
 * **`WAITING_PORT_OFFER`**: App received `HELLO_ACK`, sent `REQUEST_STREAM`, and is waiting
   for the allocated UDP port number.
 * **`PORT_TESTING`**: App received the target UDP port. It sends the `TEST_PAYLOAD` over UDP

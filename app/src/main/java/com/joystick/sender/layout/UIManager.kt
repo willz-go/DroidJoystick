@@ -8,10 +8,12 @@ import com.joystick.sender.model.UNASSIGNED_NUMERIC_ID
 import com.joystick.sender.model.Orientation
 import com.joystick.sender.model.PlaceholderButton
 import com.joystick.sender.model.RegularButton
+import com.joystick.sender.model.SensorControl
 import com.joystick.sender.model.Slider
 import com.joystick.sender.model.SwitchButton
 import com.joystick.sender.model.ThreewaySwitch
 import com.joystick.sender.model.Thumbstick
+import com.joystick.sender.sensor.RotationSource
 
 /** Shortest slider worth building. A single-cell slider has no usable travel. */
 const val SLIDER_MIN_SIZE = 2
@@ -31,10 +33,28 @@ const val SLIDER_MIN_SIZE = 2
  * this, which is what lets "is this cell free?" be answered by a single lookup, and lets a
  * deleted control's footprint be handed straight back to placeholders.
  */
-class UIManager {
+class UIManager(private val rotationSource: RotationSource? = null) {
 
     /** Every control on screen, real ones and auto-generated placeholders alike. */
     val controls = mutableStateListOf<ControlButton>()
+
+    /**
+     * Is a [SensorControl] on the dashboard right now?
+     *
+     * Reading [controls] makes this observable from a composable, so the options menu greys
+     * out OpenTrack the moment a layout brings a sensor control in.
+     */
+    val hasSensorControl: Boolean
+        get() = controls.any { it is SensorControl }
+
+    /**
+     * Called whenever the answer to [hasSensorControl] changes.
+     *
+     * MainActivity uses it to stop the OpenTrack stream: the two cannot both consume the
+     * rotation data, and a stream already running when a sensor layout arrives has to be
+     * shut down rather than left to fight over the sensor.
+     */
+    var onSensorPresenceChanged: ((Boolean) -> Unit)? = null
 
     // ==========================================================================
     // Layout construction
@@ -172,6 +192,12 @@ class UIManager {
             ControlType.SWITCH -> SwitchButton(id, row, col)
             ControlType.THREEWAY_SWITCH -> ThreewaySwitch(id, row, col)
             ControlType.BUTTON -> RegularButton(id, row, col)
+            // Needs the sensor, and only one may exist: a second would stream the same
+            // three values under another name.
+            ControlType.SENSOR -> {
+                if (rotationSource == null || hasSensorControl) return null
+                SensorControl(id, row, col, rotationSource)
+            }
         }
 
         if (!canPlace(row, col, control.rowSpan, control.colSpan)) return null
@@ -221,6 +247,32 @@ class UIManager {
             }
         }
         return UNASSIGNED_NUMERIC_ID
+    }
+
+    /**
+     * Replaces the whole dashboard with a server-authored layout.
+     *
+     * A **full replace**, never a merge: whatever was on screen is discarded and every cell
+     * the layout does not claim becomes a placeholder. That is what makes pushing a layout
+     * idempotent, and it is why an operator's local edits vanish on the next reconnect.
+     *
+     * Atomic by construction — the controls arrive already parsed and fully validated by
+     * [com.joystick.sender.net.tcp.parseLayout], so there is no failure path once this
+     * begins and no way to leave a half-built screen.
+     *
+     * Numeric ids come from the server and are honoured exactly: not renumbered, not
+     * compacted, not reordered. The server knows what every field of every frame refers to
+     * before the first one arrives, and that only holds if we do not touch them.
+     */
+    fun applyLayout(newControls: List<ControlButton>) {
+        val had = hasSensorControl
+
+        controls.clear()
+        controls.addAll(newControls)
+        fillWithPlaceholders(0, 0, GridSpec.ROWS, GridSpec.COLS)
+
+        val has = hasSensorControl
+        if (has != had) onSensorPresenceChanged?.invoke(has)
     }
 
     // ==========================================================================

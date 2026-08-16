@@ -134,8 +134,14 @@ class RotationSource(context: Context) : SensorEventListener {
 /** Shortest signed arc between two angles, so 179° and -179° are 2° apart, not 358°. */
 private fun angleDifference(a: Float, b: Float): Float = normalizeAngle(a - b)
 
-/** Wraps an angle into -180..180. */
-private fun normalizeAngle(angle: Float): Float {
+/**
+ * Wraps an angle into -180..180.
+ *
+ * `internal` rather than private because [com.joystick.sender.model.SensorControl] needs the
+ * same wrap when expressing an angle relative to a re-centred datum, and two copies of this
+ * would be two things to keep in step.
+ */
+internal fun normalizeAngle(angle: Float): Float {
     var a = angle
     while (a > 180f) a -= 360f
     while (a < -180f) a += 360f

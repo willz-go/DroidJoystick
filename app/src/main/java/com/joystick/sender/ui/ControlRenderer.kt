@@ -12,12 +12,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.joystick.sender.model.ControlButton
 import com.joystick.sender.model.RegularButton
+import com.joystick.sender.model.SensorControl
 import com.joystick.sender.model.Slider
 import com.joystick.sender.model.SwitchButton
 import com.joystick.sender.model.ThreewaySwitch
 import com.joystick.sender.model.Thumbstick
 import com.joystick.sender.ui.controls.CustomPlaceholder
 import com.joystick.sender.ui.controls.CustomRegularButton
+import com.joystick.sender.ui.controls.CustomSensorControl
 import com.joystick.sender.ui.controls.CustomSlider
 import com.joystick.sender.ui.controls.CustomSwitch
 import com.joystick.sender.ui.controls.CustomThreewaySwitch
@@ -58,6 +60,10 @@ fun RenderControlItem(control: ControlButton) {
             is SwitchButton -> CustomSwitch(control)
             is ThreewaySwitch -> CustomThreewaySwitch(control)
             is RegularButton -> CustomRegularButton(control)
+
+            // Driven by the sensor rather than by touch; its only gesture is the
+            // double-tap that re-centres it.
+            is SensorControl -> CustomSensorControl(control)
 
             // PlaceholderButton and any future unmapped type land here.
             else -> CustomPlaceholder()

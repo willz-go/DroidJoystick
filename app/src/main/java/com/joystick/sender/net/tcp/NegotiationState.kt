@@ -15,6 +15,9 @@ enum class NegotiationState(val label: String) {
     SAY_HELLO("Saying hello"),
 
     /** Hello acknowledged and a stream requested; waiting for the server's port offer. */
+    /** Receiving and applying the server's dashboard, before any stream is negotiated. */
+    APPLYING_LAYOUT("Applying layout"),
+
     WAITING_PORT_OFFER("Waiting for port offer"),
 
     /** Firing UDP test payloads at the offered port to prove it is reachable. */

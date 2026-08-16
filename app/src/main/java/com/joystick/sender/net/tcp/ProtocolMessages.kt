@@ -35,6 +35,21 @@ object Protocol {
     const val SCHEMA_ACK = "SCHEMA_ACK"
     const val READY = "READY"
 
+    // --- Layout exchange, between HELLO_ACK and REQUEST_STREAM ----------------------
+    //
+    // The server must answer HELLO_ACK with exactly one of LAYOUT or NO_LAYOUT, and we
+    // answer exactly once. Single round trip, no retransmission either way. If neither
+    // arrives within LAYOUT_TIMEOUT_MS we keep the dashboard we already have and carry on,
+    // so a server that predates this still works.
+    const val LAYOUT = "LAYOUT"
+    const val NO_LAYOUT = "NO_LAYOUT"
+    const val LAYOUT_ACK = "LAYOUT_ACK"
+    const val LAYOUT_REJECTED = "LAYOUT_REJECTED"
+
+    /** `LAYOUT_REJECTED <code> [detail]` — the code is for the program, the detail for a log. */
+    fun layoutRejected(code: String, detail: String = ""): String =
+        if (detail.isBlank()) "$LAYOUT_REJECTED $code" else "$LAYOUT_REJECTED $code $detail"
+
     /** `HELLO willzed` — identifies the client on connect. */
     fun hello(): String = "$HELLO $IDENTITY"
 

@@ -34,10 +34,13 @@ import com.joystick.sender.ui.theme.JoystickTheme
 class MainActivity : ComponentActivity() {
 
     /**
-     * Held by the Activity (not by a composable) so the layout survives recomposition.
-     * When persistence or a layout editor arrives, this is the object that owns it.
+     * Held by the Activity (not by a composable) so the layout survives recomposition, and
+     * across a server-pushed layout replacing every control on it.
+     *
+     * Built in [onCreate] rather than as a field initialiser because it needs
+     * [rotationSource], which needs a Context.
      */
-    private val uiManager = UIManager()
+    private lateinit var uiManager: UIManager
 
     /** Sensor plumbing. Created in [onCreate] because it needs a Context. */
     private lateinit var rotationSource: RotationSource
@@ -55,8 +58,17 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         rotationSource = RotationSource(this)
+        uiManager = UIManager(rotationSource)
         rotationStreamer = RotationStreamer(rotationSource)
-        streamNegotiator = StreamNegotiator(uiManager)
+        streamNegotiator = StreamNegotiator(uiManager, rotationSource)
+
+        // A dashboard carrying a SensorControl consumes the rotation data as a controller,
+        // and the app will not also forward it to OpenTrack. A stream already running when
+        // such a layout arrives is stopped here rather than left fighting for the sensor;
+        // the menu entry greys out separately, off uiManager.hasSensorControl.
+        uiManager.onSensorPresenceChanged = { inUse ->
+            if (inUse) rotationStreamer.disconnect()
+        }
 
         // A joystick dashboard only makes sense held sideways. USER_LANDSCAPE lets the
         // operator pick either of the two landscape directions but blocks portrait.
@@ -75,6 +87,9 @@ class MainActivity : ComponentActivity() {
                         OptionsButton(
                             streamer = rotationStreamer,
                             negotiator = streamNegotiator,
+                            // Read here so Compose re-reads it when a pushed layout brings a
+                            // sensor control in or takes one away.
+                            rotationUsedAsControl = uiManager.hasSensorControl,
                             modifier = Modifier.align(Alignment.TopEnd)
                         )
                     }
@@ -91,7 +106,8 @@ class MainActivity : ComponentActivity() {
      */
     override fun onResume() {
         super.onResume()
-        rotationStreamer.onForeground()
+        // Never resume the OpenTrack stream into a dashboard that has taken the sensor.
+        if (!uiManager.hasSensorControl) rotationStreamer.onForeground()
         streamNegotiator.onForeground()
     }
 
