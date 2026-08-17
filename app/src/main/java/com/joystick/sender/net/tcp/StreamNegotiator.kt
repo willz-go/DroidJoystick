@@ -7,7 +7,7 @@ import com.joystick.sender.layout.UIManager
 import com.joystick.sender.net.UdpSender
 import com.joystick.sender.net.control.ControlSchema
 import com.joystick.sender.net.control.buildControlSchema
-import com.joystick.sender.sensor.RotationSource
+import com.joystick.sender.sensor.RotationSnapshot
 import com.joystick.sender.net.isServerConfigured
 import com.joystick.sender.net.openTrackPort
 import com.joystick.sender.net.server_ip
@@ -95,7 +95,7 @@ private const val MAX_RECONNECT_ATTEMPTS = 5
  */
 class StreamNegotiator(
     private val uiManager: UIManager,
-    private val rotationSource: RotationSource? = null
+    private val orientationProvider: (() -> RotationSnapshot)? = null
 ) {
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -349,7 +349,7 @@ class StreamNegotiator(
             return true
         }
 
-        when (val result = parseLayout(Protocol.argument(line), rotationSource)) {
+        when (val result = parseLayout(Protocol.argument(line), orientationProvider)) {
             is LayoutResult.Rejected -> {
                 // Nothing has been touched: the dashboard is still whatever it was.
                 send(Protocol.layoutRejected(result.code, result.detail))

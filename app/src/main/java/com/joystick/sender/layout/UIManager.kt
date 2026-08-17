@@ -13,7 +13,7 @@ import com.joystick.sender.model.Slider
 import com.joystick.sender.model.SwitchButton
 import com.joystick.sender.model.ThreewaySwitch
 import com.joystick.sender.model.Thumbstick
-import com.joystick.sender.sensor.RotationSource
+import com.joystick.sender.sensor.RotationSnapshot
 
 /** Shortest slider worth building. A single-cell slider has no usable travel. */
 const val SLIDER_MIN_SIZE = 2
@@ -33,7 +33,7 @@ const val SLIDER_MIN_SIZE = 2
  * this, which is what lets "is this cell free?" be answered by a single lookup, and lets a
  * deleted control's footprint be handed straight back to placeholders.
  */
-class UIManager(private val rotationSource: RotationSource? = null) {
+class UIManager(private val orientationProvider: (() -> RotationSnapshot)? = null) {
 
     /** Every control on screen, real ones and auto-generated placeholders alike. */
     val controls = mutableStateListOf<ControlButton>()
@@ -195,8 +195,8 @@ class UIManager(private val rotationSource: RotationSource? = null) {
             // Needs the sensor, and only one may exist: a second would stream the same
             // three values under another name.
             ControlType.SENSOR -> {
-                if (rotationSource == null || hasSensorControl) return null
-                SensorControl(id, row, col, rotationSource)
+                if (orientationProvider == null || hasSensorControl) return null
+                SensorControl(id, row, col, orientationProvider)
             }
         }
 

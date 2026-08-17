@@ -10,7 +10,7 @@ import com.joystick.sender.model.Slider
 import com.joystick.sender.model.SwitchButton
 import com.joystick.sender.model.ThreewaySwitch
 import com.joystick.sender.model.Thumbstick
-import com.joystick.sender.sensor.RotationSource
+import com.joystick.sender.sensor.RotationSnapshot
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -56,10 +56,14 @@ private fun reject(code: String, detail: String = "") = LayoutResult.Rejected(co
 /**
  * Turns the JSON that followed the `LAYOUT` verb into controls, or into a rejection.
  *
- * @param rotationSource needed only to construct a [SensorControl]; a layout without one
- *        never touches it.
+ * @param orientationProvider needed only to construct a [SensorControl]; null means this
+ *        device has no usable rotation sensor, and a layout asking for one is rejected. A
+ *        layout without one never touches it.
  */
-fun parseLayout(payload: String, rotationSource: RotationSource?): LayoutResult {
+fun parseLayout(
+    payload: String,
+    orientationProvider: (() -> RotationSnapshot)?
+): LayoutResult {
     val root = try {
         JSONObject(payload)
     } catch (e: JSONException) {
@@ -129,7 +133,7 @@ fun parseLayout(payload: String, rotationSource: RotationSource?): LayoutResult 
                 return reject("DUPLICATE_SENSOR", "$it and $id: only one sensor control is allowed")
             }
             sensorOwner = id
-            if (rotationSource == null) {
+            if (orientationProvider == null) {
                 return reject("UNKNOWN_TYPE", "$id: this device has no rotation sensor")
             }
         }
@@ -139,7 +143,7 @@ fun parseLayout(payload: String, rotationSource: RotationSource?): LayoutResult 
             ControlType.SWITCH -> SwitchButton(id, row, col)
             ControlType.THREEWAY_SWITCH -> ThreewaySwitch(id, row, col)
             ControlType.BUTTON -> RegularButton(id, row, col)
-            ControlType.SENSOR -> SensorControl(id, row, col, rotationSource!!)
+            ControlType.SENSOR -> SensorControl(id, row, col, orientationProvider!!)
             ControlType.SLIDER -> {
                 val orientationTag = entry.optString("orientation")
                 val orientation = when (orientationTag) {

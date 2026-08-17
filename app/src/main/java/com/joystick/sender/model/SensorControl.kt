@@ -3,7 +3,7 @@ package com.joystick.sender.model
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.setValue
-import com.joystick.sender.sensor.RotationSource
+import com.joystick.sender.sensor.RotationSnapshot
 import com.joystick.sender.sensor.normalizeAngle
 import kotlin.math.roundToInt
 
@@ -54,7 +54,12 @@ class SensorControl(
     id: String,
     row: Int,
     col: Int,
-    private val source: RotationSource
+    /**
+     * Reads the current orientation. A lambda rather than a `RotationSource`, so this
+     * control carries no Android dependency and its axis mapping can be exercised off a
+     * device.
+     */
+    private val readOrientation: () -> RotationSnapshot
 ) : ControlButton(id, ControlType.SENSOR, row, col) {
 
     // Compose state so the needles repaint when a re-centre moves the datum.
@@ -63,9 +68,9 @@ class SensorControl(
     private var rollOffset by mutableFloatStateOf(0f)
 
     /** Degrees from the current datum, wrapped to ±180. For display only. */
-    val yawAngle: Float get() = normalizeAngle(source.orientation.yaw - yawOffset)
-    val pitchAngle: Float get() = normalizeAngle(source.orientation.pitch - pitchOffset)
-    val rollAngle: Float get() = normalizeAngle(source.orientation.roll - rollOffset)
+    val yawAngle: Float get() = normalizeAngle(readOrientation().yaw - yawOffset)
+    val pitchAngle: Float get() = normalizeAngle(readOrientation().pitch - pitchOffset)
+    val rollAngle: Float get() = normalizeAngle(readOrientation().roll - rollOffset)
 
     /** What actually goes on the wire: the angle mapped onto the full i16 range. */
     val yawAxis: Int get() = angleToAxis(yawAngle)
@@ -79,7 +84,7 @@ class SensorControl(
      * a sensor event landing mid-call cannot datum the axes against different instants.
      */
     fun recenter() {
-        val now = source.orientation
+        val now = readOrientation()
         yawOffset = now.yaw
         pitchOffset = now.pitch
         rollOffset = now.roll

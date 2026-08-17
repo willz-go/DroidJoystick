@@ -2,6 +2,7 @@ package com.joystick.sender
 
 import android.content.pm.ActivityInfo
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
@@ -12,6 +13,7 @@ import androidx.compose.ui.Modifier
 import com.joystick.sender.layout.UIManager
 import com.joystick.sender.net.RotationStreamer
 import com.joystick.sender.net.tcp.StreamNegotiator
+import com.joystick.sender.sensor.RotationSnapshot
 import com.joystick.sender.sensor.RotationSource
 import com.joystick.sender.ui.DashboardScreen
 import com.joystick.sender.ui.OptionsButton
@@ -31,6 +33,8 @@ import com.joystick.sender.ui.theme.JoystickTheme
  *
  * See technical_data.md at the repository root for the full picture.
  */
+private const val LOG_TAG = "SensorAPP"
+
 class MainActivity : ComponentActivity() {
 
     /**
@@ -73,9 +77,26 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         rotationSource = RotationSource(this)
-        uiManager = UIManager(rotationSource)
+
+        // Null when the device has no usable rotation sensor, which is a real possibility:
+        // TYPE_GAME_ROTATION_VECTOR needs a gyroscope. Passing a provider anyway would let
+        // a sensor layout be accepted and then stream a frozen (0, 0, 0) forever, which is
+        // indistinguishable from a bug. With null, parseLayout rejects the layout and the
+        // server is told why, which is loud instead of silent.
+        //
+        // A lambda rather than the source itself: the controls only ever read, and keeping
+        // the Android type out of them makes the layout and schema logic testable.
+        val orientation: (() -> RotationSnapshot)? =
+            if (rotationSource.isAvailable) {
+                { rotationSource.orientation }
+            } else {
+                Log.w(LOG_TAG, "no rotation sensor on this device; sensor controls will be refused")
+                null
+            }
+
+        uiManager = UIManager(orientation)
         rotationStreamer = RotationStreamer(rotationSource)
-        streamNegotiator = StreamNegotiator(uiManager, rotationSource)
+        streamNegotiator = StreamNegotiator(uiManager, orientation)
 
         // A dashboard carrying a SensorControl consumes the rotation data as a controller,
         // and the app will not also forward it to OpenTrack. A stream already running when
@@ -157,6 +178,7 @@ class MainActivity : ComponentActivity() {
         if (wanted == dashboardHoldsSensor) return
 
         dashboardHoldsSensor = wanted
+        Log.i(LOG_TAG, if (wanted) "dashboard needs rotation readings" else "dashboard released rotation")
         if (wanted) rotationSource.acquire() else rotationSource.release()
     }
 

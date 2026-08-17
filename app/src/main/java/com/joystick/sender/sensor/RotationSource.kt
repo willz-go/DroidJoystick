@@ -5,12 +5,15 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.util.Log
 import android.os.Handler
 import android.os.HandlerThread
 import kotlin.math.PI
 import kotlin.math.abs
 
 /** An immutable rotation reading, in degrees. */
+private const val LOG_TAG = "SensorAPP"
+
 data class RotationSnapshot(
     val yaw: Float,
     val pitch: Float,
@@ -55,7 +58,14 @@ class RotationSource(context: Context) : SensorEventListener {
     private val rotationSensor: Sensor? =
         sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
 
-    /** False when the device has no suitable sensor; streaming cannot start. */
+    /**
+     * False when the device has no suitable sensor.
+     *
+     * `TYPE_GAME_ROTATION_VECTOR` is a composite sensor that needs a gyroscope, so it is
+     * genuinely absent on plenty of hardware. **Every consumer must check this**: without
+     * it there are no readings at all, and a consumer that does not check will quietly
+     * publish a frozen (0, 0, 0) instead of failing.
+     */
     val isAvailable: Boolean get() = rotationSensor != null
 
     /** The most recent reading. Written on the sensor thread, read by the streaming loop. */
@@ -73,6 +83,7 @@ class RotationSource(context: Context) : SensorEventListener {
     private var lastRegisteredRoll = 0f
 
     private var sensorThread: HandlerThread? = null
+    private var loggedFirstReading = false
 
     /**
      * How many things currently need readings.
@@ -94,9 +105,14 @@ class RotationSource(context: Context) : SensorEventListener {
         holders++
         if (holders > 1) return
 
-        val sensor = rotationSensor ?: return
+        val sensor = rotationSensor ?: run {
+            Log.w(LOG_TAG, "acquire(): no TYPE_GAME_ROTATION_VECTOR on this device; " +
+                "there will be no readings and every axis will stay at 0")
+            return
+        }
         if (sensorThread != null) return
 
+        Log.i(LOG_TAG, "registering for rotation readings (holders=$holders)")
         val thread = HandlerThread("rotation-sensor").apply { start() }
         sensorThread = thread
         sensorManager.registerListener(
@@ -119,6 +135,7 @@ class RotationSource(context: Context) : SensorEventListener {
         holders--
         if (holders > 0) return
 
+        Log.i(LOG_TAG, "last holder released; unregistering rotation sensor")
         sensorManager.unregisterListener(this)
         sensorThread?.quitSafely()
         sensorThread = null
@@ -154,6 +171,14 @@ class RotationSource(context: Context) : SensorEventListener {
             pitch = lastRegisteredPitch,
             roll = lastRegisteredRoll
         )
+
+        // One line, once, so `adb logcat -s SensorAPP` confirms readings are actually
+        // flowing rather than leaving a frozen zero indistinguishable from a dead sensor.
+        if (!loggedFirstReading) {
+            loggedFirstReading = true
+            Log.i(LOG_TAG, "first rotation reading: yaw=$lastRegisteredYaw " +
+                "pitch=$lastRegisteredPitch roll=$lastRegisteredRoll")
+        }
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit

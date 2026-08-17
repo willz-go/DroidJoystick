@@ -47,6 +47,11 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
     
     // Testing dependencies (where your lint error was originating)
+    testImplementation("junit:junit:4.13.2")
+    // Android ships org.json as a stub that throws in unit tests. The layout parser is
+    // pure logic worth testing off-device, so put a real implementation on the test
+    // classpath rather than mocking every call.
+    testImplementation("org.json:json:20240303")
     androidTestImplementation("androidx.compose.ui:ui-test-junit4:1.6.0")
     debugImplementation("androidx.compose.ui:ui-tooling:1.6.0")
 }
