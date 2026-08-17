@@ -74,8 +74,26 @@ class RotationSource(context: Context) : SensorEventListener {
 
     private var sensorThread: HandlerThread? = null
 
-    /** Begins delivering readings. No-op if already started or the sensor is missing. */
-    fun start() {
+    /**
+     * How many things currently need readings.
+     *
+     * There are two independent consumers — the OpenTrack stream and a
+     * [com.joystick.sender.model.SensorControl] on the dashboard — with unrelated
+     * lifetimes. Counting holders rather than exposing a bare start/stop means neither has
+     * to know the other exists, and whichever finishes first cannot switch the sensor off
+     * underneath the other.
+     *
+     * Guarded because holders acquire from different threads: the dashboard from the main
+     * thread, the OpenTrack loop from a coroutine on Dispatchers.IO.
+     */
+    private var holders = 0
+
+    /** Registers for readings if this is the first holder. Pair with [release]. */
+    @Synchronized
+    fun acquire() {
+        holders++
+        if (holders > 1) return
+
         val sensor = rotationSensor ?: return
         if (sensorThread != null) return
 
@@ -89,8 +107,18 @@ class RotationSource(context: Context) : SensorEventListener {
         )
     }
 
-    /** Stops delivery and releases the sensor, which is a meaningful battery saving. */
-    fun stop() {
+    /**
+     * Drops one hold, unregistering once the last one goes.
+     *
+     * Releasing the sensor is a meaningful battery saving, so it is done as soon as nothing
+     * needs it — but not one moment earlier.
+     */
+    @Synchronized
+    fun release() {
+        if (holders == 0) return
+        holders--
+        if (holders > 0) return
+
         sensorManager.unregisterListener(this)
         sensorThread?.quitSafely()
         sensorThread = null

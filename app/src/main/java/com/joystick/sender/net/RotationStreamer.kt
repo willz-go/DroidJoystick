@@ -58,6 +58,9 @@ class RotationStreamer(private val rotationSource: RotationSource) {
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val sender = UdpSender()
+
+    /** Whether this streamer currently holds a reading subscription. See [holdSensor]. */
+    private var holdsSensor = false
     private var loop: Job? = null
 
     /** User intent, as opposed to whether frames are flowing right now. */
@@ -133,7 +136,7 @@ class RotationStreamer(private val rotationSource: RotationSource) {
                 return@launch
             }
 
-            rotationSource.start()
+            holdSensor()
             state = StreamState.Streaming(host, port)
 
             while (isActive) {
@@ -164,7 +167,25 @@ class RotationStreamer(private val rotationSource: RotationSource) {
         // SocketException inside the loop's catch. Harmless, and it is the tear-down path.
         loop?.cancel()
         loop = null
-        rotationSource.stop()
+        releaseSensor()
         sender.close()
+    }
+
+    /**
+     * Tracked with a flag rather than acquired and released blind, because `disconnect()`
+     * is called on paths where the stream was never running. An unbalanced release would
+     * decrement a count the dashboard's sensor control is also holding, and switch the
+     * sensor off underneath it.
+     */
+    private fun holdSensor() {
+        if (holdsSensor) return
+        holdsSensor = true
+        rotationSource.acquire()
+    }
+
+    private fun releaseSensor() {
+        if (!holdsSensor) return
+        holdsSensor = false
+        rotationSource.release()
     }
 }

@@ -198,6 +198,13 @@ OpenTrack's "Center": the operator picks a comfortable neutral rather than being
 whatever magnetic north happens to be. A single tap does nothing, deliberately — a stray
 touch while reaching for a neighbouring control must not move the datum.
 
+**The sensor runs whenever the control is on screen**, not only while something is
+connected — the needles have to move and the streamed values have to be real. Internally
+the reading subscription is reference-counted, because the OpenTrack stream and a sensor
+control are independent consumers with unrelated lifetimes; whichever finishes first must
+not switch the sensor off underneath the other. It is released while the app is
+backgrounded, which is a meaningful battery saving.
+
 **At most one per layout.** There is only one device orientation, so a second would stream
 identical values under another name. Two is `DUPLICATE_SENSOR` (§7).
 

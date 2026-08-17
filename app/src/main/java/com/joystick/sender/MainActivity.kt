@@ -54,6 +54,21 @@ class MainActivity : ComponentActivity() {
      */
     private lateinit var streamNegotiator: StreamNegotiator
 
+    /**
+     * Whether the dashboard currently holds a sensor subscription.
+     *
+     * A [com.joystick.sender.model.SensorControl] needs live readings whether or not
+     * anything is connected — its needles move on screen, and the values it streams have to
+     * be real rather than a frozen zero. [RotationStreamer] used to be the only thing that
+     * ever started the sensor, so a dashboard using a sensor control got a sensor that was
+     * never registered and three axes pinned at 0. Tracked with a flag so acquire and
+     * release stay balanced across pause/resume and layout changes.
+     */
+    private var dashboardHoldsSensor = false
+
+    /** Foreground state, so [syncDashboardSensor] can weigh it against the layout. */
+    private var resumed = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -67,6 +82,11 @@ class MainActivity : ComponentActivity() {
         // such a layout arrives is stopped here rather than left fighting for the sensor;
         // the menu entry greys out separately, off uiManager.hasSensorControl.
         uiManager.onSensorPresenceChanged = { inUse ->
+            // Take our hold BEFORE disconnecting the streamer. Reference counting keeps the
+            // outcome correct either way, but in this order the count goes 1 -> 2 -> 1 and
+            // the sensor is never unregistered; the other order drops it to 0 in between,
+            // needlessly tearing down the sensor thread and re-registering a moment later.
+            syncDashboardSensor()
             if (inUse) rotationStreamer.disconnect()
         }
 
@@ -109,6 +129,8 @@ class MainActivity : ComponentActivity() {
         // Never resume the OpenTrack stream into a dashboard that has taken the sensor.
         if (!uiManager.hasSensorControl) rotationStreamer.onForeground()
         streamNegotiator.onForeground()
+        resumed = true
+        syncDashboardSensor()
     }
 
     /**
@@ -119,10 +141,29 @@ class MainActivity : ComponentActivity() {
         super.onPause()
         rotationStreamer.onBackground()
         streamNegotiator.onBackground()
+        // Backgrounded: nothing is on screen to show and no session is streaming, so the
+        // sensor is pure battery cost until we come back.
+        resumed = false
+        syncDashboardSensor()
+    }
+
+    /**
+     * Holds the sensor exactly while the dashboard is visible and needs it.
+     *
+     * Idempotent, so it is safe to call from every path that could change either condition.
+     */
+    private fun syncDashboardSensor() {
+        val wanted = resumed && uiManager.hasSensorControl
+        if (wanted == dashboardHoldsSensor) return
+
+        dashboardHoldsSensor = wanted
+        if (wanted) rotationSource.acquire() else rotationSource.release()
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        resumed = false
+        syncDashboardSensor()
         rotationStreamer.shutdown()
         streamNegotiator.shutdown()
     }
