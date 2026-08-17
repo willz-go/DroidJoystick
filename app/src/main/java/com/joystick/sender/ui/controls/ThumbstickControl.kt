@@ -71,13 +71,15 @@ fun CustomThumbstick(stick: Thumbstick) {
                         stick.x = (stick.x + dragAmount.x).coerceIn(-maxExtentPx, maxExtentPx)
                         stick.y = (stick.y + dragAmount.y).coerceIn(-maxExtentPx, maxExtentPx)
 
-                        // Normalize here, where the travel limit is known, so the model
-                        // carries a value the readout and the network layer can both use
-                        // without either re-deriving the tile geometry. Y is inverted so
-                        // "pushed up" reads positive to the operator.
+                        // Deflection is computed here, where the travel limit is known,
+                        // but converting it to a value belongs to the model — each axis has
+                        // its own configurable range, and the tile has no business knowing
+                        // them. Y is inverted so "pushed up" reads positive to the operator.
                         if (maxExtentPx > 0f) {
-                            stick.normalizedX = (stick.x / maxExtentPx * 100).toInt()
-                            stick.normalizedY = -(stick.y / maxExtentPx * 100).toInt()
+                            stick.applyDeflection(
+                                fractionX = stick.x / maxExtentPx,
+                                fractionY = -stick.y / maxExtentPx
+                            )
                         }
                     }
                 )

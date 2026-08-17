@@ -3,6 +3,11 @@ package com.joystick.sender
 import com.joystick.sender.model.SENSOR_AXIS_MAX
 import com.joystick.sender.model.SENSOR_AXIS_MIN
 import com.joystick.sender.model.SensorControl
+import com.joystick.sender.model.THUMB_DEFAULT_MAX
+import com.joystick.sender.model.THUMB_DEFAULT_MIN
+import com.joystick.sender.model.Thumbstick
+import com.joystick.sender.model.centreOf
+import com.joystick.sender.model.deflectionToValue
 import com.joystick.sender.model.angleToAxis
 import com.joystick.sender.net.control.buildControlSchema
 import com.joystick.sender.net.tcp.LayoutResult
@@ -154,6 +159,69 @@ class SensorPathTest {
             {"id":"s2","type":"sensor","numericId":1,"row":0,"col":1}]}""".replace("\n", "")
         val result = parseLayout(payload, provider)
         assertEquals("DUPLICATE_SENSOR", (result as LayoutResult.Rejected).code)
+    }
+
+    @Test
+    fun `thumbstick defaults to plus or minus 256 on both axes`() {
+        val controls = (parseLayout(serverPayload, provider) as LayoutResult.Valid).controls
+        val schema = buildControlSchema(controls)
+        val axes = schema.fields.filter { it.name.startsWith("thumb_1.") }
+
+        assertEquals(listOf(THUMB_DEFAULT_MIN, THUMB_DEFAULT_MIN), axes.map { it.min })
+        assertEquals(listOf(THUMB_DEFAULT_MAX, THUMB_DEFAULT_MAX), axes.map { it.max })
+        assertEquals(-256, THUMB_DEFAULT_MIN)
+        assertEquals(256, THUMB_DEFAULT_MAX)
+    }
+
+    @Test
+    fun `each thumbstick axis carries its own range`() {
+        val payload = """{"version":1,"grid":{"rows":4,"cols":8},"controls":[
+            {"id":"t","type":"thumbstick","numericId":0,"row":0,"col":0,
+             "xMin":-1000,"xMax":1000,"yMin":0,"yMax":500}]}""".replace("\n", "")
+        val controls = (parseLayout(payload, provider) as LayoutResult.Valid).controls
+        val schema = buildControlSchema(controls)
+
+        assertEquals(listOf(-1000, 0), schema.fields.map { it.min })
+        assertEquals(listOf(1000, 500), schema.fields.map { it.max })
+    }
+
+    @Test
+    fun `a spring-return stick rests at the centre of an asymmetric range`() {
+        val stick = Thumbstick("t", 0, 0, xMin = 0, xMax = 500, yMin = -256, yMax = 256)
+        assertEquals(250, stick.normalizedX)
+        assertEquals(0, stick.normalizedY)
+
+        stick.applyDeflection(1f, 1f)
+        assertEquals(500, stick.normalizedX)
+        assertEquals(256, stick.normalizedY)
+
+        stick.applyDeflection(-1f, -1f)
+        assertEquals(0, stick.normalizedX)
+        assertEquals(-256, stick.normalizedY)
+
+        stick.recenter()
+        assertEquals(250, stick.normalizedX)
+        assertEquals(0, stick.normalizedY)
+    }
+
+    @Test
+    fun `deflection maps onto the range and clamps`() {
+        assertEquals(0, deflectionToValue(0f, -256, 256))
+        assertEquals(256, deflectionToValue(1f, -256, 256))
+        assertEquals(-256, deflectionToValue(-1f, -256, 256))
+        assertEquals(128, deflectionToValue(0.5f, -256, 256))
+        // A pixel-maths overshoot must not escape the declared range.
+        assertEquals(256, deflectionToValue(1.4f, -256, 256))
+        assertEquals(-256, deflectionToValue(-1.4f, -256, 256))
+        assertEquals(250, centreOf(0, 500))
+    }
+
+    @Test
+    fun `a thumbstick with an inverted range is rejected`() {
+        val payload = """{"version":1,"grid":{"rows":4,"cols":8},"controls":[
+            {"id":"t","type":"thumbstick","numericId":0,"row":0,"col":0,
+             "xMin":100,"xMax":-100}]}""".replace("\n", "")
+        assertEquals("BAD_RANGE", (parseLayout(payload, provider) as LayoutResult.Rejected).code)
     }
 
     @Test

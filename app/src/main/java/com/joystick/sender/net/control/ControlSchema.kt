@@ -178,9 +178,11 @@ fun buildControlSchema(controls: List<ControlButton>): ControlSchema {
 private fun fieldsFor(control: ControlButton): List<ControlField> = when (control) {
 
     // Multi-field: one axis each for x and y. (SensorControl is the other one.)
+    // Ranges come from the model, independently per axis, so a stick configured to
+    // something other than the default is described accurately rather than assumed.
     is Thumbstick -> listOf(
-        axisField(control, "x", axis = 0) { control.normalizedX },
-        axisField(control, "y", axis = 1) { control.normalizedY }
+        axisField(control, "x", 0, control.xMin, control.xMax) { control.normalizedX },
+        axisField(control, "y", 1, control.yMin, control.yMax) { control.normalizedY }
     )
 
     // Range comes from the model, so a slider configured to something other than -100..100
@@ -235,6 +237,8 @@ private fun axisField(
     control: ControlButton,
     suffix: String,
     axis: Int,
+    min: Int,
+    max: Int,
     read: () -> Int
 ) = ControlField(
     name = "${control.id}.$suffix",
@@ -243,8 +247,8 @@ private fun axisField(
     axis = axis,
     format = FieldFormat.I16,
     scale = 1,
-    min = -100,
-    max = 100,
+    min = min,
+    max = max,
     read = read
 )
 

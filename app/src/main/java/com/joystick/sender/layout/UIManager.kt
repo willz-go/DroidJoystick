@@ -73,6 +73,7 @@ class UIManager(private val orientationProvider: (() -> RotationSnapshot)? = nul
 
         // --- Phase 1: the hand-authored layout -------------------------------------
         val manualControls = listOf(
+            // Ranges left at the Thumbstick defaults (+/-256 per axis).
             Thumbstick("thumb_1", row = 0, col = 0),
             Slider("throttle_v", row = 0, col = 4, size = 3, orientation = Orientation.VERTICAL),
             Slider("pitch_h", row = 3, col = 4, size = 3, orientation = Orientation.HORIZONTAL),

@@ -7,6 +7,8 @@ import com.joystick.sender.model.Orientation
 import com.joystick.sender.model.RegularButton
 import com.joystick.sender.model.SensorControl
 import com.joystick.sender.model.Slider
+import com.joystick.sender.model.THUMB_DEFAULT_MAX
+import com.joystick.sender.model.THUMB_DEFAULT_MIN
 import com.joystick.sender.model.SwitchButton
 import com.joystick.sender.model.ThreewaySwitch
 import com.joystick.sender.model.Thumbstick
@@ -37,6 +39,12 @@ import org.json.JSONObject
  * everything else is 1x1 — and reject a declared span that disagrees. A server cannot make
  * us render a 3x3 thumbstick, and the redundancy turns a silent mismatch into one located
  * `SPAN_MISMATCH`.
+ *
+ * ## Ranges
+ *
+ * A slider carries `min`/`max`; a thumbstick carries `xMin`/`xMax`/`yMin`/`yMax`, one pair
+ * per axis, defaulting to +/-256. Bad bounds on either are rejected before anything is
+ * built — `BAD_SLIDER` for a slider, `BAD_RANGE` for a thumbstick.
  */
 
 /** Layout format version this app implements. */
@@ -139,7 +147,25 @@ fun parseLayout(
         }
 
         val control = when (type) {
-            ControlType.THUMBSTICK -> Thumbstick(id, row, col)
+            ControlType.THUMBSTICK -> {
+                // Four optional flat keys, one pair per axis, defaulting to +/-256. Absent
+                // is normal: a layout that does not care about ranges omits them entirely.
+                val xLow = entry.optInt("xMin", THUMB_DEFAULT_MIN)
+                val xHigh = entry.optInt("xMax", THUMB_DEFAULT_MAX)
+                val yLow = entry.optInt("yMin", THUMB_DEFAULT_MIN)
+                val yHigh = entry.optInt("yMax", THUMB_DEFAULT_MAX)
+
+                for ((axis, pair) in listOf("x" to (xLow to xHigh), "y" to (yLow to yHigh))) {
+                    val (low, high) = pair
+                    if (low >= high) {
+                        return reject("BAD_RANGE", "$id: $axis min $low >= max $high")
+                    }
+                    if (low < Short.MIN_VALUE || high > Short.MAX_VALUE) {
+                        return reject("BAD_RANGE", "$id: $axis bounds outside i16")
+                    }
+                }
+                Thumbstick(id, row, col, xLow, xHigh, yLow, yHigh)
+            }
             ControlType.SWITCH -> SwitchButton(id, row, col)
             ControlType.THREEWAY_SWITCH -> ThreewaySwitch(id, row, col)
             ControlType.BUTTON -> RegularButton(id, row, col)

@@ -101,7 +101,7 @@ cell and must never appear in one.
 
 | `type` | `typeCode` | Footprint | Latching? | Emits |
 |---|---|---|---|---|
-| `thumbstick` | 1 | **always 2×2** | no — springs back to centre | two values, x and y, each −100..100 |
+| `thumbstick` | 1 | **always 2×2** | no — springs back to centre | two values, x and y, each over its own range (default −256..256) |
 | `slider` | 2 | `size` along its axis, 1 across | yes — keeps its position | one value, `min`..`max` |
 | `switch` | 3 | 1×1 | yes | one value, 0 or 1 |
 | `threeway_switch` | 4 | 1×1 | yes | one value, −1, 0 or +1 |
@@ -119,15 +119,23 @@ A two-axis self-centering analog stick, like the left stick on a gamepad. Always
 block; there is no other size.
 
 Its travel is **square, not circular** — x and y are clamped independently, so the thumb reaches
-the corners and `(100, 100)` is a reachable position. It springs back to `(0, 0)` the instant
-the finger lifts, or if the gesture is interrupted.
+the corners and both maxima together is a reachable position. It springs back to the centre of
+its range the instant the finger lifts, or if the gesture is interrupted.
+
+**Each axis has its own range**, set by `xMin`/`xMax` and `yMin`/`yMax`, defaulting to
+**−256..256**. The two are independent: a stick may be −1000..1000 horizontally and 0..500
+vertically.
+
+> **A spring-return control rests at the CENTRE of its range, not at 0.** With a range of
+> 0..500 the resting value is 250. Symmetric ranges avoid the surprise, and are the default
+> for that reason.
 
 It is the only control that produces **two** values. In the data frame it contributes two
 fields, x then y, both signed and both ranged −100..100:
 
-- **x**: negative left, positive **right**.
-- **y**: negative down, positive **up**. Note this is inverted relative to screen coordinates —
-  pushing the stick up gives a positive number, which is what an operator expects.
+- **x**: `xMin` left, `xMax` **right**.
+- **y**: `yMin` down, `yMax` **up**. Note this is inverted relative to screen coordinates —
+  pushing the stick up gives the higher number, which is what an operator expects.
 
 ### `slider`
 
@@ -425,6 +433,17 @@ is ordered by `numericId`, so nothing depends on array position.
 | `colSpan` | no | int | Assertion only — see below. |
 | `label` | no | string | **Reserved.** Accepted and validated as a string, currently ignored. |
 
+**Keys on a `thumbstick`, and only on a thumbstick:**
+
+| Key | Required | Type | Rules |
+|---|---|---|---|
+| `xMin` | no | int | Value at the left. Default −256. |
+| `xMax` | no | int | Value at the right. Default 256. |
+| `yMin` | no | int | Value at the bottom. Default −256. |
+| `yMax` | no | int | Value at the top. Default 256. |
+
+Each pair must satisfy `min < max`, both within −32768..32767. The two axes are independent.
+
 **Keys on a `slider`, and only on a slider:**
 
 | Key | Required | Type | Rules |
@@ -500,6 +519,7 @@ free text for a human reading a log and may be absent. Neither contains a newlin
 | `SPAN_MISMATCH` | A declared `rowSpan`/`colSpan` disagrees with the derived footprint. |
 | `DUPLICATE_SENSOR` | More than one `sensor` control in the layout. |
 | `BAD_SLIDER` | Missing or unknown `orientation`; `size` below 2 or past the grid; `min` >= `max`; bounds outside −32768..32767; a non-integer bound. |
+| `BAD_RANGE` | A thumbstick axis with `min` >= `max`, bounds outside −32768..32767, or a non-integer bound. |
 
 Example:
 
@@ -547,8 +567,8 @@ Then the fields, packed with no padding:
 
 | Control | Format | Size | Range |
 |---|---|---|---|
-| thumbstick x | `i16` | 2 | −100..100, right positive |
-| thumbstick y | `i16` | 2 | −100..100, **up positive** |
+| thumbstick x | `i16` | 2 | `xMin`..`xMax`, right positive (default −256..256) |
+| thumbstick y | `i16` | 2 | `yMin`..`yMax`, **up positive** (default −256..256) |
 | slider | `i16` | 2 | the slider's own `min`..`max` |
 | switch | `u8` | 1 | 0..1 |
 | button | `u8` | 1 | 0..1 |
@@ -679,8 +699,8 @@ Sorted by numeric id, thumbstick contributing two fields: **7 fields, 15 bytes.*
 | 0 | 1 | `version` = 1 | header |
 | 1 | 1 | `fieldCount` = 7 | header |
 | 2 | 2 | `sequence` | header |
-| 4 | 2 | `thumb_1.x` — i16, −100..100 | numericId 0, axis 0 |
-| 6 | 2 | `thumb_1.y` — i16, −100..100 | numericId 0, axis 1 |
+| 4 | 2 | `thumb_1.x` — i16, −256..256 | numericId 0, axis 0 |
+| 6 | 2 | `thumb_1.y` — i16, −256..256 | numericId 0, axis 1 |
 | 8 | 2 | `throttle_v` — i16, −100..100 | numericId 1 |
 | 10 | 2 | `pitch_h` — i16, −100..100 | numericId 2 |
 | 12 | 1 | `fire_btn` — u8, 0..1 | numericId 3 |
@@ -731,6 +751,11 @@ corresponds to a rejection code in §7.
 - [ ] `size` is an integer ≥ 2, ≤ 8 horizontal / ≤ 4 vertical, and fits from its anchor.
 - [ ] `min` and `max`, if sent, are integers with `min < max`, both in −32768..32767.
 
+**Every thumbstick**
+
+- [ ] `xMin` < `xMax` and `yMin` < `yMax`, if sent, all within −32768..32767.
+- [ ] Remember an asymmetric range does not rest at 0.
+
 **Advisable, not enforced**
 
 - [ ] Nothing critical is placed at `(0, 7)` — the app's "..." menu button overlaps it.
@@ -739,7 +764,22 @@ corresponds to a rejection code in §7.
 
 ---
 
-## 12. Not in version 1
+## 12. What the server does with the values afterwards
+
+Out of scope for this contract, but worth knowing so it is not mistaken for something the
+app is involved in: the server can **invert, cap and remap each axis independently** after
+decoding, before driving its virtual joystick.
+
+None of it is negotiated. The app is unaware, the `SCHEMA` still declares the real range, and
+nothing here changes a single byte on the wire. A cap of ±15 on an axis declared ±30 simply
+means the server treats ±15 as full deflection — the phone keeps sending ±30.
+
+Do not add layout keys for any of it. It is a property of a particular PC setup, not of the
+dashboard.
+
+---
+
+## 13. Not in version 1
 
 Recorded so the builder does not design around something that will not be there:
 
