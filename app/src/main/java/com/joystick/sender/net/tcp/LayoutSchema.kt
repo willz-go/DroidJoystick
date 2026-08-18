@@ -3,6 +3,7 @@ package com.joystick.sender.net.tcp
 import com.joystick.sender.layout.GridSpec
 import com.joystick.sender.model.ControlButton
 import com.joystick.sender.model.ControlType
+import com.joystick.sender.model.LABEL_MAX_CHARS
 import com.joystick.sender.model.Orientation
 import com.joystick.sender.model.RegularButton
 import com.joystick.sender.model.SensorControl
@@ -232,11 +233,38 @@ fun parseLayout(
             }
         }
 
+        // Appearance: cosmetic, and applied to every type. Both are optional; absent means
+        // the app's own default. `label` is capped at LABEL_MAX_CHARS by the setter, so an
+        // overlong one is truncated rather than rejected -- the server validates the length
+        // when authoring, and being lenient here means a stricter server can never lock an
+        // older app out over a purely decorative field.
+        control.label = entry.optString("label", "")
+        control.backgroundArgb = parseColor(entry.optString("color", ""))
+
         control.numericId = numericId
         controls.add(control)
     }
 
     return LayoutResult.Valid(root.optString("name", "Untitled"), controls)
+}
+
+/**
+ * `#RRGGBB` or `#AARRGGBB` -> a packed ARGB Int, or null for the theme default.
+ *
+ * A string on the wire rather than a number because a packed ARGB such as `0xFF6E1F1F` is
+ * 4,285,079,327 unsigned, which overflows a signed 32-bit JSON integer and would arrive as
+ * something else entirely. Six digits are given full opacity, since a layout asking for a
+ * colour means an opaque tile.
+ *
+ * An unparseable value yields null — the default fill — rather than failing the layout: a
+ * dashboard is still perfectly usable in the wrong colour, and rejecting the whole thing
+ * over one bad swatch would be a poor trade.
+ */
+private fun parseColor(raw: String): Int? {
+    val text = raw.trim().removePrefix("#")
+    if (text.length != 6 && text.length != 8) return null
+    val value = text.toLongOrNull(16) ?: return null
+    return if (text.length == 6) (0xFF000000L or value).toInt() else value.toInt()
 }
 
 /** 1-32 characters of `A-Z a-z 0-9 _ -`. Dots are excluded: a thumbstick's fields append them. */

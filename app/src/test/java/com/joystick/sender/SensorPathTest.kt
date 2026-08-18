@@ -15,6 +15,8 @@ import com.joystick.sender.net.tcp.parseLayout
 import com.joystick.sender.sensor.RotationSnapshot
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.ByteBuffer
@@ -222,6 +224,56 @@ class SensorPathTest {
             {"id":"t","type":"thumbstick","numericId":0,"row":0,"col":0,
              "xMin":100,"xMax":-100}]}""".replace("\n", "")
         assertEquals("BAD_RANGE", (parseLayout(payload, provider) as LayoutResult.Rejected).code)
+    }
+
+    @Test
+    fun `colour and label arrive from the layout`() {
+        val payload = """{"version":1,"grid":{"rows":4,"cols":8},"controls":[
+            {"id":"fire","type":"button","numericId":0,"row":0,"col":0,
+             "label":"FIRE","color":"#FF6E1F1F"},
+            {"id":"gear","type":"switch","numericId":1,"row":0,"col":1,"color":"#1B3F73"},
+            {"id":"plain","type":"switch","numericId":2,"row":0,"col":2}]}""".replace("\n", "")
+        val controls = (parseLayout(payload, provider) as LayoutResult.Valid).controls
+        val byId = controls.associateBy { it.id }
+
+        assertEquals("FIRE", byId.getValue("fire").label)
+        // 0xFF6E1F1F is 4,285,079,327 unsigned -- it must survive as a negative Int rather
+        // than overflowing to something else.
+        assertEquals(0xFF6E1F1F.toInt(), byId.getValue("fire").backgroundArgb)
+
+        // Six digits get full opacity.
+        assertEquals(0xFF1B3F73.toInt(), byId.getValue("gear").backgroundArgb)
+
+        assertEquals("", byId.getValue("plain").label)
+        assertNull(byId.getValue("plain").backgroundArgb)
+    }
+
+    @Test
+    fun `an overlong label is truncated and a bad colour falls back to the default`() {
+        val payload = """{"version":1,"grid":{"rows":4,"cols":8},"controls":[
+            {"id":"a","type":"button","numericId":0,"row":0,"col":0,
+             "label":"TOOLONG","color":"not a colour"}]}""".replace("\n", "")
+        val control = (parseLayout(payload, provider) as LayoutResult.Valid).controls.single()
+
+        assertEquals(5, control.label.length)
+        assertEquals("TOOLO", control.label)
+        // A bad swatch must not cost the whole dashboard.
+        assertNull(control.backgroundArgb)
+    }
+
+    @Test
+    fun `appearance does not reach the frame`() {
+        val payload = """{"version":1,"grid":{"rows":4,"cols":8},"controls":[
+            {"id":"fire","type":"button","numericId":0,"row":0,"col":0,
+             "label":"FIRE","color":"#FF6E1F1F"}]}""".replace("\n", "")
+        val controls = (parseLayout(payload, provider) as LayoutResult.Valid).controls
+        val schema = buildControlSchema(controls)
+
+        // Cosmetic means cosmetic: one field, one byte, nothing about appearance.
+        assertEquals(listOf("fire"), schema.fields.map { it.name })
+        assertEquals(5, schema.frameBytes)
+        assertFalse(schema.toJson().contains("color"))
+        assertFalse(schema.toJson().contains("label"))
     }
 
     @Test

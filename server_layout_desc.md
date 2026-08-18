@@ -431,7 +431,8 @@ is ordered by `numericId`, so nothing depends on array position.
 | `col` | yes | int | 0-based column of the top-left cell. 0–7. |
 | `rowSpan` | no | int | Assertion only — see below. |
 | `colSpan` | no | int | Assertion only — see below. |
-| `label` | no | string | **Reserved.** Accepted and validated as a string, currently ignored. |
+| `label` | no | string | Up to **5 characters**, painted over the middle of the tile. Cosmetic. |
+| `color` | no | string | Tile background, `#RRGGBB` or `#AARRGGBB`. Cosmetic. |
 
 **Keys on a `thumbstick`, and only on a thumbstick:**
 
@@ -485,6 +486,27 @@ integer range and scale it on the server after decoding.
   implementation for, and silently dropping the control would leave a hole in a dashboard the
   server believes it fully specified.
 
+### Appearance: `label` and `color`
+
+Both are **cosmetic and apply to every placeable type**. They change what the app draws and
+nothing about what a control emits — not the frame, not the schema, not any value. Omitting
+them leaves the app's own defaults.
+
+`label` is at most **5 characters**, which is what a tile can fit. The app truncates rather
+than rejecting, so a stricter server can never lock an older app out over a decorative field;
+the server validates the length when authoring, which is where the rule belongs.
+
+`color` is a string, not a number, because the app stores a packed ARGB `Int` and a value
+such as `0xFF6E1F1F` is 4,285,079,327 unsigned — it does not fit a signed 32-bit JSON
+integer and would arrive as something else entirely. Six digits are given full opacity. An
+unparseable colour falls back to the default fill rather than failing the layout: a dashboard
+is still usable in the wrong colour, and losing the whole thing over one bad swatch would be
+a poor trade.
+
+Any colour is accepted, but the app's own palette is deliberately dark and desaturated so the
+widget drawn on top — cyan thumb, cyan detents, white readout — stays legible. A bright
+choice will fight it.
+
 ### Initial values cannot be set in version 1
 
 Every control comes up in its rest position: thumbstick centred at `(0, 0)`, slider at `0`,
@@ -520,6 +542,8 @@ free text for a human reading a log and may be absent. Neither contains a newlin
 | `DUPLICATE_SENSOR` | More than one `sensor` control in the layout. |
 | `BAD_SLIDER` | Missing or unknown `orientation`; `size` below 2 or past the grid; `min` >= `max`; bounds outside −32768..32767; a non-integer bound. |
 | `BAD_RANGE` | A thumbstick axis with `min` >= `max`, bounds outside −32768..32767, or a non-integer bound. |
+| `BAD_LABEL` | `label` longer than 5 characters. |
+| `BAD_COLOR` | `color` is not `#RRGGBB` or `#AARRGGBB`. |
 
 Example:
 
@@ -783,9 +807,6 @@ dashboard.
 
 Recorded so the builder does not design around something that will not be there:
 
-- **Control labels are not rendered.** The `label` key is accepted and ignored; tiles show only
-  their numeric readout. Sending labels now is harmless and they will start appearing when the
-  app implements them, but nothing may depend on the operator seeing them.
 - **Initial values cannot be set.** Everything starts at rest.
 - **The app never pushes a layout up**, and never notifies the server that the operator edited
   the dashboard.

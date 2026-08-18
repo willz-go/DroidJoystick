@@ -10,9 +10,9 @@ const val MAX_UINT8 = 255
  *
  *  - **The add dialog** lists the entries where [isAddable] is true, and uses [sizing] to
  *    decide what to ask about a control's footprint.
- *  - **The wire protocol** uses [code], a uint8 that identifies the type of a control in a
- *    packet. Nothing streams it yet — the control payload is still to be designed — but the
- *    codes are fixed now so that both ends can be written against them.
+ *  - **The wire protocol** uses [code], a uint8 that identifies the type of a control. It is
+ *    declared for every field of the `SCHEMA` descriptor and appears in a server-pushed
+ *    layout, so both ends agree on what each control is.
  *
  * [code] values are part of an external contract: once a receiver is written against them
  * they must not be renumbered, and a removed type's code must not be recycled.

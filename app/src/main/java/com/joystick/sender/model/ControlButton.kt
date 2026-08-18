@@ -1,9 +1,20 @@
 package com.joystick.sender.model
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import org.json.JSONObject
 
 /** Numeric id of a control that has not been assigned one (placeholders, or a full grid). */
 const val UNASSIGNED_NUMERIC_ID = -1
+
+/**
+ * Longest on-tile [ControlButton.label].
+ *
+ * Five characters is what fits across the narrow side of a 1x1 tile at a size still
+ * readable at arm's length, and every control has to survive being 1x1.
+ */
+const val LABEL_MAX_CHARS = 5
 
 /**
  * Base type for every widget that can be placed on the dashboard grid.
@@ -54,13 +65,47 @@ abstract class ControlButton(
     var numericId: Int = UNASSIGNED_NUMERIC_ID
 
     /**
+     * Free-text label painted over the middle of the tile, or "" for none.
+     *
+     * **Cosmetic only.** It says what a control does to the operator ("FLAPS", "GEAR") and
+     * changes nothing else: it is not the [id], it is never transmitted, and it does not
+     * touch the control's behaviour or its value. Overlong input is truncated here rather
+     * than rejected, so the invariant holds no matter which caller sets it — the edit
+     * dialog also stops at [LABEL_MAX_CHARS], but that is a courtesy to the typist and not
+     * where the rule lives.
+     *
+     * Compose state, so editing it repaints the tile.
+     */
+    var label: String
+        get() = labelState
+        set(value) {
+            labelState = value.take(LABEL_MAX_CHARS)
+        }
+
+    private var labelState by mutableStateOf("")
+
+    /**
+     * Tile background as a packed ARGB int, or `null` to use the theme's default fill.
+     *
+     * An `Int` and not a Compose `Color` on purpose: `model/` stays free of the UI layer
+     * (see technical_data.md 3), and ARGB is also the form this would be persisted or
+     * serialized in. The renderer is what turns it into a `Color`.
+     *
+     * Like [label], purely cosmetic — colouring a tile does not change what it emits.
+     */
+    var backgroundArgb: Int? by mutableStateOf(null)
+
+    /**
      * Serializes the *layout* of this control (not its live value).
      *
-     * The intent is a one-off handshake packet that tells the PC-side receiver which
-     * controls exist, where they are, and which numeric id each will be reported under,
-     * before the value stream starts. Subclasses override this to append their own fields.
+     * Written as a handshake payload describing which controls exist; that job is now done
+     * by `ControlSchema.toJson()` in the other direction, and layout authorship lives on the
+     * server (`layout_description.md`), so **nothing calls this**. It survives as the
+     * starting point for saving a layout locally, which nothing does yet. Subclasses
+     * override it to append their own fields.
      *
-     * Not wired to the network yet — see technical_data.md.
+     * Deliberately omits [label] and [backgroundArgb]: they are cosmetic, local to the
+     * device, and not part of any layout contract.
      */
     open fun configToJson(): JSONObject {
         val json = JSONObject()

@@ -1,16 +1,27 @@
 # Technical Data — Joystick Sender (`droid_sensor`)
 
-Technical description of the project as of the code reorganization.
+Technical description of the project as of the control-appearance work.
 Application id `com.joystick.sender`, Gradle project name `JoystickSender`, app label "Wheel Joystick".
+
+**The receiving end now exists.** `server-program` is a Python 3 program in
+`python-android-srv/python_server` — headless (`server.py`) or with a Qt window (`app.py`) —
+that negotiates the session, decodes the frames, drives a virtual joystick or keyboard, and
+authors the dashboard this app renders. Its documents are `connection_protocol.md` (the
+protocol), `technical_specs.md` (its internals) and `server_layout_desc.md` (the layout
+contract, mirrored byte-for-byte at the root of this repo). This document stays about the
+**app**.
 
 ---
 
 ## 1. What the app is
 
 An Android phone/tablet is turned into a **touch control surface** — a configurable dashboard of
-virtual joystick controls (thumbsticks, sliders, switches). The intent is that the live values of
-those controls, plus the phone's own orientation from its motion sensors, are streamed over
-**UDP** to a PC.
+virtual joystick controls (thumbsticks, sliders, switches, buttons, and the device's own
+orientation as a control in its own right). Their live values are streamed over **UDP** to a
+PC, which turns them into a virtual joystick or keyboard.
+
+The dashboard can be built on the phone or **authored on the PC and pushed down** during the
+handshake — see `layout_description.md`.
 
 ### Two channels, two ports
 
@@ -28,6 +39,12 @@ negotiate — it just starts. The control-data stream cannot start until the TCP
 
 The rotation frame carries **rotation only**: X, Y and Z go out as `0.0`, because the PoC drove Z
 from a thumbstick and control values belong on the other channel.
+
+The two rotation consumers are **mutually exclusive by product rule**: a `SensorControl` on
+the dashboard makes the device's orientation a controller input, and the app then refuses to
+also forward it to OpenTrack (§7). Nothing technical prevents both — one sensor could feed
+two sinks — and the sensor subscription is reference-counted precisely so that independent
+consumers cannot switch it off underneath each other (§8).
 
 `PoC.bkp` remains in the tree as a reference (`.bkp` keeps it out of the Kotlin source set). Its
 sensor and networking code has now been ported; what has *not* been carried over is recentering
@@ -53,6 +70,11 @@ From `app/build.gradle.kts` and `settings.gradle.kts`:
 Dependencies: `core-ktx`, `activity-compose`, `compose.ui`, `compose.ui-graphics`, `material3`,
 and `kotlinx-coroutines-android` — the last drives the send loops and the TCP negotiation.
 
+**Test dependencies**: `junit:junit` and `org.json:json` on the unit-test classpath. The
+second is not optional — Android ships `org.json` as a stub that throws when called from a
+JVM unit test, and the layout parser is pure logic worth exercising off-device, so a real
+implementation goes on the test classpath rather than every call being mocked.
+
 No permissions were added for the sensor work: `TYPE_GAME_ROTATION_VECTOR` needs none, and
 `INTERNET` was already declared.
 
@@ -77,51 +99,56 @@ The whole app previously lived in a single `MainActivity.kt`. It is now split by
 
 ```
 app/src/main/java/com/joystick/sender/
-├── MainActivity.kt              Entry point only: lock orientation, build layout, host Compose.
+├── MainActivity.kt              Entry point: lock orientation, wire the pieces, host Compose.
+│                                Also owns the dashboard's sensor hold (see 8).
 │
 ├── model/                       Control definitions and live values. No Compose UI here.
-│   ├── ControlButton.kt         Abstract base: id, type, grid position + span, configToJson().
+│   ├── ControlButton.kt         Abstract base: id, type, grid position + span, label, colour.
 │   ├── Orientation.kt           HORIZONTAL / VERTICAL enum (ours, not Compose's).
 │   ├── SwitchPosition.kt        SOUTH(-1) / NEUTRAL(0) / NORTH(1) lever detents.
 │   ├── ControlType.kt           Registry of ALL types: uint8 codes, sizing, isAddable.
-│   ├── Thumbstick.kt            2x2 self-centering stick. Raw pixels + normalized -100..100.
+│   ├── Thumbstick.kt            2x2 self-centering stick. Per-axis ranges, default +/-256.
 │   ├── Slider.kt                Latching 1-axis control. Holds currentValue in min..max.
 │   ├── SwitchButton.kt          2-position latching lever. Holds isOn.
 │   ├── ThreewaySwitch.kt        3-position latching lever. Holds a SwitchPosition.
 │   ├── RegularButton.kt         Momentary push button. Holds isPressed.
+│   ├── SensorControl.kt         1x1 control driven by device orientation. Three axes.
 │   └── PlaceholderButton.kt     An empty grid cell.
 │
 ├── layout/                      What exists on the dashboard and where.
 │   ├── GridSpec.kt              ROWS = 4, COLS = 8. Single source of truth.
-│   └── UIManager.kt             State holder: owns the control list, add/delete, free-space math.
+│   └── UIManager.kt             State holder: control list, add/delete, applyLayout, free space.
 │
 ├── sensor/                      Device orientation.
 │   ├── RotationSource.kt        SensorManager + listener + noise filter -> RotationSnapshot.
+│   │                            Reference-counted acquire()/release(); isAvailable.
 │   └── RotationSettings.kt      Global: rotationNoiseThreshold, set from App config.
 │
 ├── net/                         Everything about transmission.
 │   ├── ServerConfig.kt          Globals: server_ip, server_port, openTrackPort.
 │   ├── OpenTrackPacket.kt       Pure function: six doubles -> 48 little-endian bytes.
 │   ├── UdpSender.kt             Socket lifecycle and send. Knows nothing about payloads.
-│   ├── RotationStreamer.kt      The ~60Hz loop, connect/disconnect, StreamState.
+│   ├── RotationStreamer.kt      The ~60Hz OpenTrack loop, connect/disconnect, StreamState.
 │   ├── control/
 │   │   └── ControlSchema.kt     Field list, the JSON descriptor, and the binary frame.
 │   └── tcp/
 │       ├── ProtocolMessages.kt  The wire vocabulary. Half of a contract with the server.
 │       ├── NegotiationState.kt  The client state machine from tcp.md.
+│       ├── LayoutSchema.kt      Parses and validates a server-pushed dashboard.
 │       └── StreamNegotiator.kt  Runs the negotiation, then the control-data stream.
 │
 └── ui/
     ├── DashboardScreen.kt       The grid: turns (row, col, span) into absolute placement.
-    ├── ControlRenderer.kt       Tile chrome + the single model -> composable dispatch `when`.
+    ├── ControlRenderer.kt       Tile chrome, colour + label overlay, model -> composable `when`.
     ├── OptionsButton.kt         The "..." overlay in the top-right corner + its dialog state.
-    ├── theme/Theme.kt           AppColors palette + JoystickTheme (forced dark).
+    ├── theme/Theme.kt           AppColors palette, TilePalette, JoystickTheme (forced dark).
     ├── gestures/
     │   └── EditGesture.kt       Modifier.twoFingerHold — the "edit this tile" gesture.
     ├── dialogs/
-    │   ├── EditControlDialog.kt   Delete / (disabled) reconfigure, for a real control.
+    │   ├── EditControlDialog.kt   Configure / delete, for a real control.
+    │   ├── ControlConfigDialog.kt Tile colour + 5-character label. Cosmetic only.
     │   ├── AddControlDialog.kt    Type + size picker, for an empty cell.
-    │   ├── OptionsMenuDialog.kt   The app menu, including connect/disconnect.
+    │   ├── OptionsMenuDialog.kt   The app menu, including both connect actions.
     │   ├── ServerConfigDialog.kt  IP + port entry, writes the net/ globals.
     │   └── AppConfigDialog.kt     App settings; currently the noise filter slider.
     └── controls/                One file per widget. All implemented.
@@ -130,7 +157,12 @@ app/src/main/java/com/joystick/sender/
         ├── SwitchControl.kt
         ├── ThreewaySwitchControl.kt
         ├── RegularButtonControl.kt
+        ├── SensorControlView.kt
         └── PlaceholderControl.kt     draws "--"
+
+app/src/test/java/com/joystick/sender/
+├── SensorPathTest.kt            Layout payload -> controls -> schema -> packed bytes.
+└── ControlAppearanceTest.kt     Label truncation, and that appearance changes no byte.
 ```
 
 The guiding rule: **`model/` never imports UI**, so the same control objects can later be
@@ -159,9 +191,13 @@ UIManager.controls  ──read──>  DashboardScreen  ──dispatch──>  R
 ```
 
 There is no ViewModel and no repository. `UIManager` is held by the Activity as a plain field, so it
-survives recomposition (but **not** a configuration change or process death — see §9). Control
-values are read directly off the model objects by the composables. The only coroutine work is
-inside gesture and animation scopes, which Compose owns; nothing runs in the background.
+survives recomposition (but **not** a configuration change or process death — see §10). Control
+values are read directly off the model objects by the composables.
+
+Two things read the same models from outside the UI, on their own coroutines: `RotationStreamer`
+(the OpenTrack loop, §8) and `StreamNegotiator` (the control plane and the control-data stream,
+§9). Both live on `Dispatchers.IO` and are owned by the Activity, not by a composable — which is
+what lets a stream keep running while the dashboard recomposes underneath it.
 
 ### The control model
 
@@ -176,22 +212,28 @@ inside gesture and animation scopes, which Compose owns; nothing runs in the bac
 | `numericId` | uint8 identifying *this* control in a binary packet, or `-1` if unassigned. |
 | `row`, `col` | Zero-based coordinate of the control's **top-left** cell. |
 | `rowSpan`, `colSpan` | How many cells it covers. Default 1x1. |
+| `label` | Up to 5 characters drawn over the middle of the tile, or `""`. **Cosmetic.** Truncated by the setter, so the cap holds whoever writes it. |
+| `backgroundArgb` | Packed ARGB tile fill, or `null` for the theme default. **Cosmetic.** |
+
+The last two are appearance and nothing else — they are not the `id`, they never reach the
+wire, and they change no control's behaviour or value. See §6.
 
 ### The two uint8 numbering schemes
 
-Groundwork for the control payload. **Neither is transmitted yet** — they exist so both ends can
-be written against fixed numbers.
+Both are transmitted: the type code and the numeric id of every control appear in the `SCHEMA`
+descriptor, and the numeric id is what orders the fields in every frame.
 
 **Type codes** live on `ControlType` and identify *what kind* of control something is:
 
-| Type | Code |
-|---|---|
-| `PLACEHOLDER` | 0 |
-| `THUMBSTICK` | 1 |
-| `SLIDER` | 2 |
-| `SWITCH` | 3 |
-| `THREEWAY_SWITCH` | 4 |
-| `BUTTON` | 5 |
+| Type | Code | Fields it contributes |
+|---|---|---|
+| `PLACEHOLDER` | 0 | none — never transmitted |
+| `THUMBSTICK` | 1 | 2 (x, y) |
+| `SLIDER` | 2 | 1 |
+| `SWITCH` | 3 | 1 |
+| `THREEWAY_SWITCH` | 4 | 1 |
+| `BUTTON` | 5 | 1 |
+| `SENSOR` | 6 | 3 (yaw, pitch, roll) |
 
 These are an external contract: once a receiver is written against them they must not be
 renumbered, and a removed type's code must not be recycled. `ControlType` now also holds
@@ -210,8 +252,11 @@ Two properties worth being explicit about:
   is the difference from the string `id`, which is stable for the control's whole life.
 
 `configToJson()` serializes the *layout* (not the live value) into a `JSONObject`. `Slider`
-overrides it to add `orientation` and `size`. **It is currently never called** — it is the intended
-handshake payload that would tell the receiver which controls exist before the value stream starts.
+overrides it to add `orientation` and `size`. **It is still never called**: the job it was
+written for — telling the receiver which controls exist — is done by `ControlSchema.toJson()`
+in the other direction, and layout authorship now lives on the server
+(`layout_description.md`). It survives as the obvious starting point for saving a layout
+locally, which is the one thing nothing does yet.
 
 `Slider` does something worth calling out: it takes a `size` in grid cells and maps it onto the
 correct axis in its constructor —
@@ -256,7 +301,7 @@ size, so the layout adapts to any device without breakpoints.
 
 | id | Type | row, col | Span | Emits |
 |---|---|---|---|---|
-| `thumb_1` | Thumbstick | 0, 0 | 2x2 | two axes, normalized -100..100 |
+| `thumb_1` | Thumbstick | 0, 0 | 2x2 | two axes, -256..256 each (the per-axis default) |
 | `throttle_v` | Slider, VERTICAL | 0, 4 | 3x1 | -100..100 (rows 0-2, col 4) |
 | `pitch_h` | Slider, HORIZONTAL | 3, 4 | 1x3 | -100..100 (row 3, cols 4-6) |
 | `fire_btn` | RegularButton | 0, 2 | 1x1 | 1 while held, else 0 |
@@ -268,6 +313,12 @@ so they read as one bank.
 
 13 of the 32 cells are occupied; the remaining 19 are auto-filled with placeholders named
 `ph_<row>_<col>`. Columns 3 and 7 are entirely free.
+
+The default layout carries **no sensor control**: one can be added by hand, or arrive in a
+pushed layout, but it is not there at startup — and while it is absent the OpenTrack stream
+is available, which is the more common way to use the app on first launch. It is also the
+layout the app falls back to when a server pushes nothing, sends `NO_LAYOUT`, or sends
+something that is rejected.
 
 ### Composition identity — why `key()` is load-bearing
 
@@ -318,9 +369,25 @@ maxExtent = min(tileWidth, tileHeight) / 2 − 24.dp     (24.dp = thumb radius)
 base half-extent = min(tileWidth, tileHeight) / 2 − 10.dp
 ```
 
-`stick.x` / `stick.y` are stored **in pixels, in Compose screen coordinates** (+y is *down*). The
-on-screen readout normalizes to `-100..100` and flips the Y sign, so "stick pushed up" reads
-positive to the operator. That sign convention is a detail the network layer will have to respect.
+`stick.x` / `stick.y` are stored **in pixels, in Compose screen coordinates** (+y is *down*).
+The gesture handler converts that pixel offset into a deflection fraction (−1..1, up positive)
+and hands it to `Thumbstick.applyDeflection`, which maps it onto the axis's range and writes
+`normalizedX` / `normalizedY`. The readout and the wire both read those, so display and
+transmission cannot drift apart.
+
+**Ranges are per axis, and configurable from a server layout** — `xMin`/`xMax`, `yMin`/`yMax`,
+defaulting to **−256..256** each. Two consequences that are easy to miss:
+
+- **A spring-return control rests at the CENTRE of its range, not at 0.** `centreOf(min, max)`
+  is used for the initial value and by `recenter()`, so a stick ranged 0..500 rests at 250.
+  Hardcoding zero was correct only while every range was symmetric; symmetric ranges remain
+  the default for exactly that reason.
+- **`deflectionToValue` rounds once, from the float, and clamps.** Rounding once keeps the full
+  resolution of the drag, and clamping stops a pixel-maths overshoot producing a value outside
+  the range the descriptor just declared to the server.
+
+Both are covered by unit tests (§12), because they are pure arithmetic with no Android in
+sight — which is why the maths lives on the model rather than in the composable.
 
 Cosmetic note: at full deflection the thumb's outer edge reaches the tile edge, which is 10.dp
 past the drawn base edge — so the thumb slightly overhangs the base in the corners. Harmless, but
@@ -408,6 +475,39 @@ is a real failure mode rather than a cosmetic glitch.
 Rendering: an arcade-style round face sized to the shorter side of the tile, so it stays circular in
 any cell shape. Lights up while held.
 
+### Sensor — `ui/controls/SensorControlView.kt`, `model/SensorControl.kt`
+
+A single cell driven by the **device's own orientation** rather than by a finger. It is the
+only 1x1 control that contributes more than one field: three, at axis 0/1/2, named
+`<id>.yaw`, `<id>.pitch` and `<id>.roll`.
+
+**What goes on the wire is an axis position, not an angle.** Each field is an `i16` spanning
+the full −32768..32767; 0° sits at axis centre and ±180° reaches the ends, mapped linearly.
+The angles survive only as the needle display on the tile — nothing downstream sees a degree.
+The mapping is applied to the **float** reading and rounded once at the end, because
+quantising to whole degrees first would leave 360 distinct positions instead of 65536.
+
+Four design points worth keeping:
+
+- **Noise filtering is inherited, not reimplemented.** The control reads
+  `RotationSource.orientation`, which is already the filtered snapshot, so the sensor control
+  and the OpenTrack stream are smoothed identically and one setting changes both.
+- **Double-tap re-centres.** The current pose becomes the new zero, and values are then the
+  arc from that pose wrapped through ±180 — OpenTrack's "Center" idea. `recenter()` reads all
+  three axes from **one** snapshot, so a sensor event landing mid-call cannot datum the axes
+  against different instants. A single tap deliberately does nothing: a stray touch while
+  reaching for a neighbouring control must not move the datum.
+- **One per layout.** There is only one device orientation, so a second would stream identical
+  values under another name. `UIManager.addControl` refuses one, and `parseLayout` rejects a
+  layout containing two with `DUPLICATE_SENSOR`.
+- **It reads through a `() -> RotationSnapshot` lambda**, not a `RotationSource`. That keeps
+  the Android dependency out of `model/` and is what makes the whole path testable off-device.
+
+Pitch reaches only about half its axis in normal use: all three axes share the ±180°
+mapping, but Android's `getOrientation` gives pitch only ±90. Deliberate — see
+`server_layout_desc.md` §3 for the two rejected alternatives, both still available later
+without a frame-version change.
+
 ### Shared conventions across the discrete controls
 
 - Each model exposes a read-only `value: Int` that is exactly what will go on the wire. The UI reads
@@ -421,10 +521,11 @@ any cell shape. Lights up while held.
 
 ---
 
-## 6. Editing the layout at runtime
+## 6. Editing the layout and appearance at runtime
 
-The grid can be rearranged on the device: a **two-finger tap-and-hold of ~1 second** on any tile
-opens an edit dialog for it.
+The grid can be rearranged and restyled on the device: a **two-finger tap-and-hold of ~1
+second** on any tile opens an edit dialog for it — add on an empty cell, configure or delete
+on a real control.
 
 ### The gesture — `ui/gestures/EditGesture.kt`
 
@@ -453,12 +554,49 @@ A `LongPress` haptic fires the instant the hold completes, before the dialog app
 
 Shows the control's type, id and footprint, then two actions:
 
-- **Change configuration** — present but **disabled**, with "Not implemented yet" underneath.
+- **Change configuration** — opens `ControlConfigDialog` (below).
 - **Delete control** — removes it and hands its whole footprint back to placeholders, so a 2x2
   thumbstick becomes four separate empty cells.
 
 Both actions sit in the dialog body rather than its button slots, because `AlertDialog` provides
 only two slots and Cancel needs one.
+
+"Change configuration" **swaps** this dialog for the config one rather than stacking a second
+dialog on top of it, the same way the options menu swaps to its sub-pages. Two nested dialogs
+on a landscape phone leave almost no room for the one the user actually came for. Dismissing
+the config page ends the whole interaction rather than returning here, since it commits or
+cancels on its own buttons and there would be nothing left to choose.
+
+### Control appearance — `ui/dialogs/ControlConfigDialog.kt`
+
+Two settings, offered for **every** control type: a tile background colour, and a label of up
+to five characters drawn over the middle of the tile.
+
+**Both are cosmetic, and that is the whole contract.** The label is not the `id`, neither is
+transmitted, and neither changes what the control does: its type, numeric id, footprint,
+value and every byte it puts on the wire are untouched. That is what lets one implementation
+serve all six types with no per-type branching — `RenderControlItem` applies the colour and
+the label *around* the model-to-composable dispatch rather than inside it, so no control
+composable knows either exists. A unit test asserts the point directly: setting a label and a
+colour on every control leaves the schema JSON and the packed frame byte-for-byte identical.
+
+| Decision | Why |
+|---|---|
+| Five characters | What fits across the narrow side of a 1x1 tile at a size still readable at arm's length. Every control has to survive being 1x1. |
+| Truncation in the model's setter, not just the text field | The dialog stops accepting characters at five, which explains the limit better than an error would — but the cap is an invariant of the control, so it holds wherever the label is set from. |
+| A fixed palette, not a colour wheel | The point is grouping controls at a glance (weapons red, gear blue); a handful of distinct choices does that better than a thousand near-identical browns. Entries are dark and desaturated so the cyan widget and white readout still read on top. |
+| "Default" is a swatch like any other | Clearing a colour is then the same gesture as choosing one, instead of a separate reset button. |
+| Label colour from the tile's luminance | Black on a pale tile, white on a dark one. The palette is all dark today; the rule holds if it stops being. |
+| Commit on Save, not live | Cancel genuinely leaves the tile as it was. The opposite of the noise filter in App config (§7), which applies live because it is tuned by watching its effect — here there is nothing to watch until the dialogs are out of the way. |
+| A tile-shaped preview in the dialog | Otherwise the only way to see whether a five-letter word reads against the chosen colour is to save, dismiss two dialogs, look, and come back. |
+
+The label is a plain `Text` emitted after the control with no gesture handler of its own, so
+it consumes nothing and touches pass straight through to the widget underneath — a label
+overlaying a thumbstick does not blunt the thumbstick.
+
+**Neither setting survives.** They are lost on restart like the rest of the layout, and a
+server-pushed layout replaces every control object and therefore every colour and label with
+it (`layout_description.md` §8). Persisting them belongs with layout persistence in §10.
 
 ### Dialog on an empty cell — `ui/dialogs/AddControlDialog.kt`
 
@@ -525,13 +663,25 @@ form **swap** rather than stacking.
 | Entry | State | Notes |
 |---|---|---|
 | Server configuration | **enabled** | IP and base port |
-| Connect to server | disabled | The *negotiation* channel on `server_port` |
-| Connect to OpenTrack / Disconnect | **enabled** when configured | Starts the rotation stream on `server_port + 1`; shows live status |
+| Connect to server / Disconnect | **enabled** when configured | The negotiated control-data session on `server_port`; the detail line shows `StreamNegotiator.statusMessage`, in the error colour for `PORT_FAILED` and `ORPHANED` |
+| Connect to OpenTrack / Disconnect | **enabled** when configured **and** no sensor control is on the dashboard | Starts the rotation stream on `server_port + 1`; shows live status |
 | App configuration | **enabled** | Currently the noise filter |
 | Profile management | disabled | |
 
 The two connection entries are deliberately **not** merged: they are different destinations on
-different ports serving different purposes. Only one of them works today.
+different ports serving different purposes. Both work now.
+
+**OpenTrack is locked out by a `SensorControl`.** While one is on the dashboard the rotation
+data is a controller input and the app will not also forward it; the entry stays visible but
+disabled, with "Unavailable: rotation data is being used as a controller" in the error colour
+rather than being hidden. The lockout is read straight off `uiManager.hasSensorControl`, which
+reads the snapshot list — so a pushed layout bringing a sensor in greys the entry out with no
+notification plumbing. A stream already running is stopped by `MainActivity` through
+`UIManager.onSensorPresenceChanged`, since greying out a menu entry does nothing to a loop
+already sending.
+
+Both **disconnect** actions stay enabled even if the server config was cleared mid-session:
+being unable to stop something that is running would be worse than the inconsistency.
 
 Connect/disconnect acts in place and leaves the menu open, so its status line ("Streaming rotation
 to 192.168.1.5:4243", or a failure message in the error colour) updates where you are looking.
@@ -556,9 +706,11 @@ var server_ip   by mutableStateOf("")   // empty until configured
 var server_port by mutableIntStateOf(0) // 0 means "not configured"
 ```
 
-They are named to match `PoC.bkp` on purpose, so the working networking code there can be ported
-with its references intact. They are Compose state rather than plain fields, so any future status
-line or connection indicator updates the moment they change. **Nothing reads them yet.**
+They are named to match `PoC.bkp` on purpose, so the working networking code there could be ported
+with its references intact. They are Compose state rather than plain fields, so the menu's
+status lines update the moment they change. Both connect paths read them —
+`RotationStreamer.connect()` derives `server_port + 1`, and `StreamNegotiator.connect()` uses
+the base port directly.
 
 The dialog holds edits in local state and commits only on Save, so cancelling leaves the current
 configuration untouched; the fields are seeded from the globals, making it an edit form rather than
@@ -644,20 +796,55 @@ listening at the other end.** It only means the address resolved and a local soc
 Errors that *are* surfaced, via `StreamState.Failed` in the menu: server not configured, no rotation
 sensor on the device, and address resolution or socket failure at connect.
 
+### Who holds the sensor — reference counting
+
+There are **two independent consumers** of the rotation readings with unrelated lifetimes: the
+OpenTrack stream, and a `SensorControl` on the dashboard. `RotationSource` therefore exposes
+`acquire()`/`release()` rather than start/stop, counting holders under a lock (holders acquire
+from different threads — the dashboard from the main thread, the OpenTrack loop from
+`Dispatchers.IO`). Neither consumer has to know the other exists, and whichever finishes first
+cannot switch the sensor off underneath the other.
+
+That shape came out of a real bug: the sensor was only ever registered by `RotationStreamer`,
+so a dashboard using a `SensorControl` got a sensor that never started and three axes pinned
+at a constant 0. The OpenTrack lockout made it certain rather than merely likely — the one
+thing that could have started the sensor was the one thing the feature switched off.
+
+Two rules that fell out of fixing it, both easy to undo by accident:
+
+- **Each holder tracks its own hold with a flag** and never acquires or releases blind.
+  `disconnect()` is called on paths where the stream was never running, and an unbalanced
+  release would decrement a count the dashboard is also holding.
+- **`MainActivity` takes the dashboard's hold *before* disconnecting the streamer** when a
+  sensor layout arrives. The count then goes 1 → 2 → 1 and the sensor is never unregistered;
+  the other order drops it to 0 in between and rebuilds the sensor thread a moment later.
+
+`MainActivity.syncDashboardSensor()` is the single place that decides: hold the sensor exactly
+while the app is resumed **and** the dashboard carries a sensor control. It is idempotent, so
+every path that can change either condition just calls it.
+
+`isAvailable` is the other half of this. `TYPE_GAME_ROTATION_VECTOR` is a composite sensor
+needing a gyroscope and is genuinely absent on plenty of hardware, so `MainActivity` builds
+the `() -> RotationSnapshot` provider only when it exists and passes **null** otherwise —
+which is what makes `parseLayout` reject a sensor layout on such a device instead of accepting
+it and streaming a frozen zero that looks exactly like a bug.
+
 ### Lifecycle
 
 `connect`/`disconnect` express the **user's intent**, which outlives backgrounding.
 `onForeground`/`onBackground` — driven from `MainActivity.onResume`/`onPause` — start and stop the
 actual work. While backgrounded the sensor is released and the loop stops (a real battery saving),
 but the intent is remembered, so returning to the app resumes streaming without reconnecting.
-`onDestroy` calls `shutdown()`, which also cancels the coroutine scope.
+`onResume` also refuses to restart the OpenTrack stream into a dashboard that has taken the
+sensor. `onDestroy` calls `shutdown()`, which also cancels the coroutine scope.
 
 ---
 
 ## 9. The control plane and the control-data stream
 
-Implements the state machine in **`tcp.md`**, which is the authoritative protocol document and
-the contract the server must match. This section covers only how the app realises it.
+Implements the state machine in **`tcp.md`**. That document and the server's own
+`connection_protocol.md` describe the same protocol from the two ends; this section covers
+only how the app realises it.
 
 ### Shape — one linear coroutine, not an event dispatcher
 
@@ -674,6 +861,45 @@ wait unwinds at once.
 `awaitLine(timeout, predicate)` discards non-matching lines. Safe precisely because the protocol is
 sequential: at any point exactly one reply is expected and anything else is stale or unsolicited.
 
+### The layout step — the server authors the dashboard
+
+Between `HELLO_ACK` and `REQUEST_STREAM`, `exchangeLayout()` waits up to 5s for `LAYOUT {json}`
+or `NO_LAYOUT`. It goes **before** the port request because everything downstream depends on
+which controls exist — the numeric ids, the field count, every byte offset — so the `SCHEMA`
+we send back is derived from the server's own layout by construction and the two cannot
+disagree. Full contract: `layout_description.md`; parsing and validation: `net/tcp/LayoutSchema.kt`.
+
+Three properties worth stating as rules:
+
+- **Application is atomic.** `parseLayout` validates the entire payload and builds every
+  control in memory before `UIManager.applyLayout` touches anything, so a rejection leaves the
+  dashboard exactly as it was. `controls` is a `mutableStateListOf` — a half-applied layout
+  would not be a hypothetical, it would render.
+- **A rejection is not fatal.** We answer `LAYOUT_REJECTED <code> [detail]`, keep our own
+  dashboard, and carry on to `REQUEST_STREAM`; the schema we eventually send describes *that*
+  dashboard. The server is expected to `STOP` if it cannot work with a screen it did not
+  design.
+- **Silence is survivable.** A server that predates the exchange never answers, so after 5s we
+  keep the current dashboard and continue. It costs five seconds per connect, which is why the
+  contract says to send `NO_LAYOUT` instead.
+
+Numeric ids from the server are honoured **verbatim** — not renumbered, compacted or reordered
+— which is what lets the server know what every field of every frame refers to before the
+first one arrives.
+
+### Reconnecting, and why a layout push is one action
+
+Protocol v1 carries a layout only during the handshake, so the server cannot re-lay-out a live
+session: it ends the session instead. The app sees the TCP close, goes to `ORPHANED`, and — if
+the user still wants to be connected — reconnects after **900ms**, picking up the new
+dashboard on the way through. The operator touches nothing on the phone.
+
+The retry is bounded at **5 consecutive attempts** because the same path is taken when the
+server has genuinely gone away, and an unbounded retry would burn battery against a host that
+is not coming back. The counter resets as soon as a session reaches `STREAMING`, so a healthy
+session that later drops starts counting from scratch rather than inheriting attempts from an
+earlier bad patch.
+
 ### The schema step — an addition to the original spec
 
 `tcp.md` originally went straight from `PORT_CONFIRMED` to the readiness query. `SENDING_SCHEMA`
@@ -688,15 +914,26 @@ Header is `version:u8, fieldCount:u8, sequence:u16`, then fields packed with no 
 little-endian to match the OpenTrack frame. The sequence number wraps and exists so the server can
 spot drops and reordering, which UDP guarantees neither way.
 
-One control is not always one field: a **thumbstick contributes two** (x, y). Hence the schema is a
-flat list of *fields*. Ordering is by owning control's numeric id then axis — deterministic, not
-dependent on list insertion order. Full layout and a worked example are in `tcp.md` §4.
+One control is not always one field: a **thumbstick contributes two** (x, y) and a
+**`SensorControl` contributes three** (yaw, pitch, roll). Hence the schema is a flat list of
+*fields*. Ordering is by owning control's numeric id then axis — deterministic, not dependent
+on list insertion order. Full layout and a worked example are in `tcp.md` §4.
+
+Every field declares its own `min`/`max`, read off the model rather than assumed: a slider's
+configured range, a thumbstick's per-axis range, the sensor's full i16 span. So a control
+configured to something other than the default is *described* accurately instead of the server
+having to guess.
 
 This is what forced a model change: `Thumbstick` stored only raw pixel offsets, and normalization
-to −100..100 lived in the composable, because the travel limit depends on the tile's measured size.
-The gesture handler now writes `normalizedX`/`normalizedY` back to the model — it computes that
-limit anyway to clamp the drag — and the readout reads them too. **One derivation, so the display
-can never disagree with the wire.**
+lived in the composable, because the travel limit depends on the tile's measured size.
+The gesture handler now hands a deflection fraction to `applyDeflection`, and the model owns the
+range arithmetic; the readout reads the same `normalizedX`/`normalizedY` that go on the wire.
+**One derivation, so the display can never disagree with the wire.**
+
+`scale` is declared on every field and is **reserved — it must be 1**. The app never applies it
+when packing and the server rejects any other value, so setting one would fail the handshake
+rather than silently decode every frame off by a constant factor. Four things have to change
+together, on both sides, before it can mean anything.
 
 ### The snapshot rule, and its consequence
 
@@ -715,6 +952,8 @@ in `tcp.md` §6, not an oversight.
 | Schema or readiness query unanswered | `STREAM_STOPPING` | Send `STOP`, drop TCP, reset |
 | TCP drops at any point | `ORPHANED` | Stop UDP, clean up |
 | Server offers `server_port + 1` | `INITIAL` | **Rejected** — the rotation stream already owns it, and two frame formats on one port would interleave |
+| Layout invalid | `APPLYING_LAYOUT` | Answer `LAYOUT_REJECTED <code>`, keep the current dashboard, continue the handshake |
+| TCP dropped while the user still wants to be connected | `ORPHANED` | Reconnect after 900ms, up to 5 consecutive attempts |
 
 The terminal state stays readable so the menu can show what happened; the machine is functionally
 at `INITIAL` with no sockets and no intent.
@@ -740,31 +979,35 @@ Intent survives; the session does not.
 
 | Item | Current state | What's needed |
 |---|---|---|
-| **The server side** | Nothing exists. The app implements its half of `tcp.md` and has never spoken to a real peer. | Write `server-program` against `tcp.md`, which is now the full contract including the wire vocabulary and frame layout. |
 | **Live re-negotiation on layout change** | The schema is a snapshot; controls added after connecting are not streamed, and deleted ones keep reporting their last value. | Detect a layout change while `STREAMING` and either resend `SCHEMA` or force a reconnect. See `tcp.md` §6. |
-| **Control labels** | No control carries a display name; tiles show only a numeric readout. | Add a `label` field to `ControlButton` and render it. Matters most for the button and switches, whose function is not visually self-evident. |
-| **Reconfiguring a control** | The "Change configuration" action exists in the edit dialog but is disabled. | Decide what is editable per type (slider range and length, ids, labels) and reuse `AddControlDialog`'s size logic. |
+| **Reconfiguring a control's behaviour** | Only appearance is editable (§6): colour and a 5-character label. Ranges, sizes, orientation and ids are fixed once a control is placed. | Extend `ControlConfigDialog` per type — slider range and length, thumbstick per-axis ranges — reusing `AddControlDialog`'s free-space logic. Changing a footprint means re-checking `canPlace`, which is why it was not folded in with the cosmetic settings. |
+| **Appearance persistence** | Colours and labels are lost on restart and wiped by any pushed layout, like the rest of the layout. | Belongs with layout persistence below; `layout_description.md` §11 records the open question of whether the server should own them instead. |
+| **Reporting local edits upward** | The server is never told when the operator edits the dashboard, so its picture goes stale until the next reconnect. | `LAYOUT_CHANGED` is a reserved verb for a future protocol version. Undecided. |
 | **Moving a control** | Not possible; a control can only be deleted and re-added elsewhere. | Drag-to-move, reusing `canPlace` — but note the id must follow the control, since the receiver keys on it. |
 | **Layout persistence** | Layout edits are lost on restart; `initializeEmptyGrid()` always rebuilds the default. | `configToJson()` is the start of a serialization format; `UIManager` is the seam for loading one back. |
 | **Profile management** | Menu entry exists but is disabled. | Undefined — no decision yet on what it covers. |
 | **Authentication** | `willzed` identifies the client; it does not authorize it. Anything that speaks the protocol is accepted. | Undecided whether it matters on a LAN. |
-| **Recentering rotation** | Not ported. The PoC's "Reset Rotation" captured the current angles as offsets so the pose became `(0,0,0)`. | Deliberately skipped. `RotationSource` is where the offsets would go back. |
-| **Landscape axis remapping** | Angles are relative to the device's natural orientation, so pitch/roll are swapped versus the PoC. | `remapCoordinateSystem` from the display rotation — see the caveat in §8. Needs on-device tuning. |
+| **Recentering the OpenTrack stream** | A `SensorControl` re-centres on double-tap (§5), but the OpenTrack path has no equivalent of the PoC's "Reset Rotation". | The offsets would go in `RotationSource`, where they would then serve both consumers instead of only the control. |
+| **Landscape axis remapping** | Angles are relative to the device's natural orientation, so pitch/roll are swapped versus the PoC and the two permitted landscape directions invert signs relative to each other. Affects the sensor control as much as the OpenTrack stream. | `remapCoordinateSystem` from the display rotation — see the caveat in §8. Needs on-device tuning. |
 | **Settings persistence** | `server_ip`, `server_port` and `rotationNoiseThreshold` are process-lifetime globals. | Back them with `SharedPreferences` or DataStore so they survive a restart. |
 | **State survival** | `UIManager` is a plain Activity field. | Layout edits and control values are lost on configuration change or process death. A `ViewModel` or `rememberSaveable` would fix it if that matters. |
 | **Uniform value access** | `ControlSchema` dispatches on concrete type to build its fields; there is still no common accessor on `ControlButton`. | Only worth doing if something other than the schema builder needs it. |
-| **Sub-unit slider precision** | Values are sent as rounded integers, so a slider ranged much narrower than 1 unit quantizes. | The `scale` field in the schema exists for exactly this; nothing sets it to anything but 1 yet. |
+| **Sub-unit precision** | Values are sent as rounded integers, so a slider — or a thumbstick axis — ranged much narrower than 1 unit quantizes. | The `scale` field exists for exactly this but is **reserved and inert on both sides**: the app never applies it and the server rejects any value but 1. Four things have to change together before it means anything. |
 
-Every control type now has a working implementation. Adding a *new* one means four steps: a model
-in `model/`, a composable in `ui/controls/`, one branch in the `when` in `ControlRenderer.kt`, and
-an entry in `ControlType` so it appears in the add dialog.
+Every control type now has a working implementation. Adding a *new* one means five steps: a model
+in `model/`, a composable in `ui/controls/`, one branch in the `when` in `ControlRenderer.kt`,
+an entry in `ControlType` so it appears in the add dialog, and a branch in `fieldsFor` in
+`ControlSchema.kt` plus a constructor case in `parseLayout` so it can be streamed and pushed.
+Colour and label need no work — they are applied around the dispatch, not inside it.
 
 ---
 
 ## 11. The parked proof of concept — `PoC.bkp`
 
 A complete, previously-working **Activity + classic Android Views** implementation (no Compose).
-It is the reference for the networking and sensor work still to come. Key contents:
+Its sensor and networking code has been ported, so it is now a known-good reference to tune
+the landscape axis behaviour against (§8) rather than a source of work still to do. Key
+contents:
 
 **Sensors.** Uses `TYPE_GAME_ROTATION_VECTOR` (drift-corrected, no magnetometer — chosen for smooth
 motion). `getRotationMatrixFromVector` → `getOrientation` → yaw/pitch/roll in degrees. Registered at
@@ -810,71 +1053,96 @@ second, different packet format is needed alongside it.
 
 ## 12. Verification
 
-`./gradlew :app:assembleDebug --offline` completes with no errors or warnings, producing
-`app/build/outputs/apk/debug/app-debug.apk`. All 39 source files compile into the expected package
-structure.
+`./gradlew :app:assembleDebug :app:testDebugUnitTest --offline` completes with no errors,
+producing `app/build/outputs/apk/debug/app-debug.apk` and a green test run.
 
-### What has actually been checked
+### Automated tests
+
+There is a JVM unit-test source set — `app/src/test/java/com/joystick/sender/` — with **18
+tests in two files**, all passing. They cover the parts that are pure logic, which is most of
+the protocol-facing code:
+
+**`SensorPathTest.kt` (14)** — the whole sensor path off-device, in the direction it actually
+runs: parse the exact `LAYOUT` payload the Python builder emits, build the frame descriptor
+from the resulting controls, pack a frame, decode the bytes back. Field names and axis
+numbering, the i16 axis mapping and its sub-degree precision, re-centring including the ±180
+wrap, explicit byte offsets, live values reaching the wire, the no-sensor and duplicate-sensor
+rejections, a layout using every control type, the ±256 thumbstick default, independent
+per-axis ranges through parse *and* schema, resting at the centre of an asymmetric range,
+deflection mapping and clamping, and the inverted-range rejection.
+
+**`ControlAppearanceTest.kt` (4)** — the appearance settings from §6: the empty defaults,
+truncation to five characters in the model's setter, short labels kept verbatim, and — the
+one that matters — that setting a label and a colour on every control leaves the schema JSON
+and the packed frame **byte-for-byte identical**. That is the claim the config dialog makes to
+the user, so it is asserted rather than assumed.
+
+The layout parser being testable at all is why `SensorControl` reads through a
+`() -> RotationSnapshot` lambda instead of holding a `RotationSource`: it keeps Android out of
+`model/`. The other half of the trick is `org.json:json` on the test classpath, since Android's
+bundled `org.json` is a stub that throws in unit tests (§2).
+
+### Hand-verified
 
 **The OpenTrack wire format.** The `ByteBuffer` call sequence used by `buildOpenTrackPacket` was
 run standalone on the JVM and the bytes inspected. It produces exactly 48 bytes, and
-`yaw = 1.0` encodes as `00 00 00 00 00 00 F0 3F` — little-endian `0x3FF0000000000000` — confirming
-both the byte order and that `ByteBuffer.order()` is honoured by `putDouble`. Reading the buffer
-back little-endian recovers `X, Y, Z, Yaw, Pitch, Roll` in order. This matters because a byte-order
-mistake here produces plausible-looking garbage on the receiver rather than an error.
+`yaw = 1.0` encodes as `00 00 00 00 00 00 F0 3F` — little-endian `0x3FF0000000000000` —
+confirming both the byte order and that `ByteBuffer.order()` is honoured by `putDouble`.
+Reading the buffer back little-endian recovers `X, Y, Z, Yaw, Pitch, Roll` in order. This
+matters because a byte-order mistake here produces plausible-looking garbage on the receiver
+rather than an error.
 
-**The control frame layout.** The same standalone approach applied to a frame matching the default
-grid: 7 fields, 15 bytes. Writing `version=1, fieldCount=7, sequence=258`, thumb `(-100, 75)`,
-throttle `0`, pitch `-100`, button `1`, switch `0`, three-way `-1` produces
+**The control frame layout.** Same approach on a frame matching the default grid: 7 fields, 15
+bytes. Writing `version=1, fieldCount=7, sequence=258`, thumb `(-100, 75)`, throttle `0`, pitch
+`-100`, button `1`, switch `0`, three-way `-1` produces
 
 ```
 01 07 02 01 9C FF 4B 00 00 00 9C FF 01 00 FF
 ```
 
-Sequence 258 encodes as `02 01` and `-100` as `9C FF`, both little-endian; the signed `i8` `-1` is
-`FF`; the buffer position after all writes equals `frameBytes`; and reading each field back at the
-offset the schema advertises (4, 6, 8, 10, 12, 13, 14) recovers every value. This matters because
-mixing 1- and 2-byte fields in one packed buffer misaligns silently — the server would decode
-plausible numbers from the wrong bytes.
+Sequence 258 encodes as `02 01` and `-100` as `9C FF`, both little-endian; the signed `i8` `-1`
+is `FF`; the buffer position after all writes equals `frameBytes`; and reading each field back
+at the offset the schema advertises (4, 6, 8, 10, 12, 13, 14) recovers every value. The server
+decodes this same example byte-for-byte in its own transcript (`technical_specs.md` §9).
 
-**The free-space math**, hand-checked against the default layout: 19 free cells, and from the empty
-cell at (0, 5) `maxColSpanAt` = 3 (c5-c7), `maxRowSpanAt(colSpan=1)` = 3 (r0-r2, blocked by
-`pitch_h` at r3), and a 2x2 thumbstick fits. Both span loops terminate at the grid edge because
-`isCellFree` returns false for off-grid coordinates.
+**The free-space math**, hand-checked against the default layout: 19 free cells, and from the
+empty cell at (0, 5) `maxColSpanAt` = 3 (c5-c7), `maxRowSpanAt(colSpan=1)` = 3 (r0-r2, blocked
+by `pitch_h` at r3), and a 2x2 thumbstick fits. Both span loops terminate at the grid edge
+because `isCellFree` returns false for off-grid coordinates.
 
-### What has not
+**The sensor holder count.** The reference counting in §8 was verified by transcribing the
+state machine and walking every transition — idle, streaming, a layout with and without a
+sensor, background/foreground, redundant disconnects, destroy — confirming the sensor is
+registered exactly when it should be and the count returns to 0.
 
-**Everything else is a compile-level check.** Nothing below has been exercised on a device or
-emulator, and the sensor and networking paths in particular cannot be meaningfully tested without
-hardware and a receiver:
+### What has not been verified
 
-- **the entire TCP negotiation.** No server exists, so not one message in `tcp.md` has ever been
-  exchanged with a real peer. Every timeout, retry count and state transition is untested. This is
-  the largest untested surface in the project by far, and the first thing a `server-program` will
-  expose;
-- **the rotation stream end to end** — whether OpenTrack actually receives and interprets the
-  frames, and whether the sensor produces sensible angles at all;
-- **the landscape axis behaviour** described in §8, which is the single most likely thing to be
-  wrong and is expected to need tuning;
+**Nothing below has been run on a device or emulator**, and the app has never spoken to the
+real `server-program` — the server's own end-to-end transcript was produced against a
+synthetic client, not against this app. The two implementations agree on paper and the app's
+half is unit-tested, which is not the same thing as a session between them.
+
+- **The negotiation against a real peer.** Every timeout, retry count and state transition in
+  `tcp.md` is exercised only by reading. This remains the largest untested surface, and the
+  layout exchange and reconnect-on-drop paths are the newest parts of it;
+- **the rotation stream end to end** — whether OpenTrack receives and interprets the frames,
+  and whether the sensor produces sensible angles at all on the device;
+- **the landscape axis behaviour** described in §8, the single most likely thing to be wrong
+  and expected to need tuning — it now affects the sensor control as well;
 - the noise filter's feel at non-zero thresholds;
-- connect/disconnect across backgrounding and returning;
+- connect/disconnect across backgrounding and returning, on both connections;
 - the touch behaviour of the three discrete controls (flick direction, third-of-tile mapping,
-  press/release edges);
-- the two-finger hold — in particular whether consuming on `PointerEventPass.Initial` really does
-  cancel the underlying control's in-flight gesture in every case;
+  press/release edges), and the sensor tile's double-tap re-centre;
+- the two-finger hold — in particular whether consuming on `PointerEventPass.Initial` really
+  does cancel the underlying control's in-flight gesture in every case;
+- **the appearance overlay in practice** — whether five characters at 15.sp actually read on a
+  1x1 tile at arm's length, whether the label sits legibly over a moving thumbstick, and
+  whether the palette's colours stay distinguishable on a dim cockpit screen. The claim that
+  it changes nothing functional is tested; the claim that it looks right is not;
 - how the dialogs lay out in landscape on a real screen, and whether the IME covers the server
-  configuration fields;
-
-- the touch behaviour of the three discrete controls (flick direction, third-of-tile mapping,
-  press/release edges);
-- the two-finger hold — in particular whether consuming on `PointerEventPass.Initial` really does
-  cancel the underlying control's in-flight gesture in every case;
-- how the dialogs lay out in landscape on a real screen, and whether the IME covers the server
-  configuration fields;
-- **the cross-linked slider fix.** The cause was identified by reading the code, not by reproducing
-  the fault under a debugger, so confirming it on the device is the real test: two horizontal
-  sliders in the same row should now move independently, and should stay independent after adding
-  and deleting other controls (which is what reorders the list and triggers slot reuse).
-
-There are no unit tests; the module declares only `androidTestImplementation` and has no test source
-set, so `UIManager`'s placement logic is not covered by anything automated.
+  configuration fields or the label field;
+- **the cross-linked slider fix.** The cause was identified by reading the code, not by
+  reproducing the fault under a debugger, so confirming it on the device is the real test: two
+  horizontal sliders in the same row should move independently, and should stay independent
+  after adding and deleting other controls (which is what reorders the list and triggers slot
+  reuse).

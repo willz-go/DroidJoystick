@@ -1,8 +1,11 @@
 # Layout Description Protocol: server-defined dashboards
 
-> **Status:** **implemented on both sides.** The catalogue now also contains `sensor`
-> (typeCode 6) — see `server_layout_desc.md` §3, which is the authoritative copy of this
-> contract and the one to update first.
+> **Status:** **implemented on both sides.** The app's half is `net/tcp/LayoutSchema.kt`
+> (parse and validate) plus `UIManager.applyLayout` (apply atomically), driven from
+> `StreamNegotiator.exchangeLayout`; the server's is `layout_model.py` and
+> `Session._layout_exchange`. The catalogue also contains `sensor` (typeCode 6), and a
+> thumbstick now carries per-axis ranges — see `server_layout_desc.md` §3, which is the
+> authoritative copy of this contract and the one to update first.
 > This document is the contract for a message that travels **server → app**, the opposite
 > direction from everything in `tcp.md` §4. It defines how `server-program` tells
 > `sensor-APP` what controls to put on screen and where, so the dashboard can be designed on
@@ -156,7 +159,7 @@ is ordered by `numericId` (§7), so nothing downstream depends on array position
 | `col` | yes | int | 0-based column of the control's **top-left** cell. |
 | `rowSpan` | no | int | Assertion only — see below. |
 | `colSpan` | no | int | Assertion only — see below. |
-| `label` | no | string | **Reserved.** Parsed, validated as a string, and currently ignored. |
+| `label` | no | string | **Reserved.** Ignored like any unrecognized key; nothing renders it. |
 
 **`id` uniqueness is load-bearing, not cosmetic.** The app renders each tile inside
 `key(control.id)`, which is what stops Compose reusing one control's gesture handler for
@@ -164,10 +167,12 @@ another (see `technical_data.md` §4 — this caused a real bug where dragging o
 a different one). Two controls sharing an id would resurrect exactly that class of fault, so
 duplicates are rejected rather than de-duplicated.
 
-**`label` is accepted now and ignored now.** Control labels are on the app's backlog
-(`technical_data.md` §10) and tiles currently show only a numeric readout. Sending a label
-today is harmless and will start rendering when the feature lands; it must never cause a
-rejection. Do not put anything load-bearing in it.
+**`label` is still ignored, and that is not the same as the labels the app now draws.**
+The app *does* have on-tile labels — five characters, painted over the middle of a tile,
+along with a per-tile background colour (`technical_data.md` §6) — but they are set **on the
+phone**, in the edit dialog, and are never read from or reported to a layout. Sending
+`label` today is harmless and never causes a rejection; it simply does nothing. Do not put
+anything load-bearing in it, and do not expect what you send to appear on screen.
 
 ### Spans are derived, not dictated
 
@@ -199,11 +204,12 @@ type's code is never recycled.
 
 | `type` | `typeCode` | Footprint | Extra keys | Frame format |
 |---|---|---|---|---|
-| `thumbstick` | 1 | always 2×2 | none | two `i16`, −100..100 |
+| `thumbstick` | 1 | always 2×2 | `xMin`, `xMax`, `yMin`, `yMax` | **two** `i16`, each axis's own range (default −256..256) |
 | `slider` | 2 | `size` along its axis, 1 across | `orientation`, `size`, `min`, `max` | one `i16`, `min`..`max` |
 | `switch` | 3 | 1×1 | none | one `u8`, 0..1 |
 | `threeway_switch` | 4 | 1×1 | none | one `i8`, −1..1 |
 | `button` | 5 | 1×1 | none | one `u8`, 0..1 |
+| `sensor` | 6 | 1×1 | none | **three** `i16`, −32768..32767 |
 | `placeholder` | 0 | 1×1 | — | **never transmitted** |
 
 ### `placeholder` must not appear in a layout
@@ -213,6 +219,47 @@ its internal rule that every cell of the grid is covered by exactly one control.
 empty cells, not widgets: they hold no value, get no `numericId`, and are never streamed.
 A layout containing one is rejected with `TYPE_NOT_PLACEABLE`. Leave the cell out and the app
 will fill it.
+
+### Thumbstick parameters
+
+| Key | Required | Type | Rules |
+|---|---|---|---|
+| `xMin` | no | int | Value at full left. Default −256. |
+| `xMax` | no | int | Value at full right. Default 256. |
+| `yMin` | no | int | Value at full down. Default −256. |
+| `yMax` | no | int | Value at full up. Default 256. |
+
+Four flat keys, one pair per axis, so a stick can be one range horizontally and another
+vertically. Omit them all and the stick is ±256 both ways; omitting them is the normal case.
+Each pair must satisfy `min < max` and sit inside −32768..32767, or the layout is rejected
+with `BAD_RANGE` (not `BAD_SLIDER` — a different control, a different code).
+
+**A spring-return control rests at the CENTRE of its range, not at 0.** With `xMin` 0 and
+`xMax` 500 the stick's resting value is 250, and it is 250 that goes on the wire while
+nothing is touching it. That is a property of the control, not a bug to work around: an
+asymmetric range simply does not have zero in the middle. Symmetric ranges are the default
+for exactly this reason.
+
+### Sensor parameters
+
+None. A `sensor` is 1×1, takes no keys, and is the only control whose value does not come
+from a finger — it follows the device's own orientation, as three `i16` fields
+(`<id>.yaw`, `<id>.pitch`, `<id>.roll` at axis 0, 1, 2) carrying **axis positions spanning
+the full i16 range, not degrees**.
+
+Three rules that only apply to it:
+
+- **At most one per layout.** There is one device orientation, so a second would stream
+  identical values under another name → `DUPLICATE_SENSOR`.
+- **The device must actually have the sensor.** `TYPE_GAME_ROTATION_VECTOR` needs a
+  gyroscope and is genuinely absent on plenty of hardware. On such a device the layout is
+  rejected with `UNKNOWN_TYPE` and a detail saying so, rather than accepted and then
+  streaming a frozen `(0, 0, 0)` that would be indistinguishable from a bug.
+- **It disables OpenTrack forwarding on the app** while it is on screen, and stops the
+  stream if one was running. A deliberate product rule, not a technical constraint.
+
+`server_layout_desc.md` §3 is the fuller treatment, including why pitch reaches only about
+half of its axis in normal use.
 
 ### Slider parameters
 
@@ -292,6 +339,12 @@ and may be absent. Neither may contain a newline.
 | `OVERLAP` | Two footprints share at least one cell. |
 | `SPAN_MISMATCH` | A declared `rowSpan`/`colSpan` disagrees with the derived footprint. |
 | `BAD_SLIDER` | Missing or unknown `orientation`, `size` < 2 or past the grid, `min` >= `max`, or bounds outside i16. |
+| `BAD_RANGE` | A thumbstick axis with `min` >= `max`, or bounds outside −32768..32767. |
+| `DUPLICATE_SENSOR` | More than one `sensor` control in the layout. |
+
+`UNKNOWN_TYPE` does double duty for one case worth calling out: a `sensor` on a device with
+no rotation sensor is refused with that code and a detail naming the control, because from
+the app's side the type genuinely cannot be rendered here.
 
 Example:
 
@@ -323,7 +376,8 @@ Given a layout, the data frame that follows is fully determined by `tcp.md` §4:
 1. Take every control (placeholders excluded — they have no `numericId` and are never sent).
 2. Sort by `numericId`, then by axis.
 3. Each control contributes one field, **except a thumbstick, which contributes two** — `x`
-   then `y`, named `<id>.x` and `<id>.y`.
+   then `y`, named `<id>.x` and `<id>.y` — and a **sensor, which contributes three**:
+   `<id>.yaw`, `<id>.pitch`, `<id>.roll` at axis 0, 1, 2.
 4. Pack after the 4-byte header with no padding, little-endian, using the format from the
    §5 table.
 
@@ -339,7 +393,8 @@ to accommodate at runtime.
 ### The operator can still edit it
 
 Applying a server layout does **not** lock the dashboard. The two-finger hold still opens the
-add and delete dialogs, and the operator can change anything.
+add, delete and configure dialogs, and the operator can change anything — including a tile's
+colour and its five-character label, which are local-only and never reported back.
 
 That has a consequence the server must plan for: **the layout the server sent is only a
 guarantee about the moment it was applied.** After a local edit the server's picture is stale.
@@ -361,7 +416,8 @@ must reconnect and resend.
 The app persists nothing — not the layout, not the server address (`technical_data.md` §10).
 Combined with the renegotiate-on-resume rule from §2, that means: the operator backgrounds
 the app, comes back, and the session renegotiates, at which point **the server's layout is
-re-sent and replaces everything, including any local edits made before backgrounding.**
+re-sent and replaces everything, including any local edits made before backgrounding** —
+added controls, deleted ones, and the colours and labels the operator set on tiles.
 
 That is the intended behaviour, not an accident — the server is the author, and a full replace
 on every session is what makes the exchange idempotent — but it is surprising the first time
@@ -415,8 +471,8 @@ worked in `tcp.md` §4, which is the point:
 ```
 SCHEMA {"version":1,"byteOrder":"little","frameBytes":15,"headerBytes":4,"fieldCount":7,
  "fields":[
-  {"offset":4,"name":"thumb_1.x","numericId":0,"typeCode":1,"axis":0,"format":"i16","scale":1,"min":-100,"max":100},
-  {"offset":6,"name":"thumb_1.y","numericId":0,"typeCode":1,"axis":1,"format":"i16","scale":1,"min":-100,"max":100},
+  {"offset":4,"name":"thumb_1.x","numericId":0,"typeCode":1,"axis":0,"format":"i16","scale":1,"min":-256,"max":256},
+  {"offset":6,"name":"thumb_1.y","numericId":0,"typeCode":1,"axis":1,"format":"i16","scale":1,"min":-256,"max":256},
   {"offset":8,"name":"throttle_v","numericId":1,"typeCode":2,"axis":0,"format":"i16","scale":1,"min":-100,"max":100},
   {"offset":10,"name":"pitch_h","numericId":2,"typeCode":2,"axis":0,"format":"i16","scale":1,"min":-100,"max":100},
   {"offset":12,"name":"fire_btn","numericId":3,"typeCode":5,"axis":0,"format":"u8","scale":1,"min":0,"max":1},
@@ -425,31 +481,46 @@ SCHEMA {"version":1,"byteOrder":"little","frameBytes":15,"headerBytes":4,"fieldC
  ]}
 ```
 
-Seven fields, fifteen bytes, and every offset predictable from the layout above.
+Seven fields, fifteen bytes, and every offset predictable from the layout above. The
+thumbstick's `min`/`max` are ±256 because the layout sent no range keys and that is the
+default — send `xMin`/`xMax`/`yMin`/`yMax` and those numbers move, without the frame size
+changing.
 
 ---
 
-## 10. What the app still has to build
+## 10. How the app implements it
 
-None of this exists in the client yet. For whoever implements it, the seams are already
-there:
+All of it exists now. The pieces, and where they ended up:
 
-| Piece | Where it goes |
+| Piece | Where it lives |
 |---|---|
-| Parse and validate the payload into a list of controls | new file in `net/control/`, alongside `ControlSchema.kt` |
-| Rebuild the grid atomically, preserving the covering invariant | a new `applyLayout(...)` on `layout/UIManager.kt`, next to `initializeEmptyGrid()` |
+| Parse and validate the payload into a list of controls | `net/tcp/LayoutSchema.kt` — `parseLayout` returns `LayoutResult.Valid` or `.Rejected(code, detail)` |
+| Rebuild the grid atomically, preserving the covering invariant | `UIManager.applyLayout(controls)`, beside `initializeEmptyGrid()` |
 | The `LAYOUT` / `NO_LAYOUT` / `LAYOUT_ACK` / `LAYOUT_REJECTED` vocabulary | `net/tcp/ProtocolMessages.kt` |
-| A step between `SAY_HELLO` and `WAITING_PORT_OFFER` | `net/tcp/NegotiationState.kt` and `StreamNegotiator.kt` |
+| A step between `SAY_HELLO` and `WAITING_PORT_OFFER` | `NegotiationState.APPLYING_LAYOUT`, run by `StreamNegotiator.exchangeLayout()` |
+| Coverage | `app/src/test/java/com/joystick/sender/SensorPathTest.kt` parses the exact payload the Python builder emits and follows it through to packed bytes |
 
-Two things to be careful about, both already learned the hard way elsewhere in this codebase:
+The two rules that shaped the implementation, both learned the hard way elsewhere in this
+codebase:
 
-- **Rebuilding the grid must go through the covering invariant**, not around it: every cell
+- **Rebuilding the grid goes through the covering invariant**, not around it: every cell
   covered by exactly one control, real controls covering their whole span, a 1×1 placeholder
-  in every unclaimed cell. `UIManager` documents why, and `isCellFree`, `canPlace` and the
-  add/delete dialogs all depend on it holding.
-- **Validation must run to completion before the control list is touched.** `controls` is a
-  `mutableStateListOf`, so a partially applied layout is not an abstract concern — it renders,
-  immediately, in whatever half-built state it was abandoned in.
+  in every unclaimed cell. `applyLayout` clears the list, adds the parsed controls, then
+  fills every unclaimed cell — so `isCellFree`, `canPlace` and the add/delete dialogs keep
+  working against a server-authored dashboard exactly as against the built-in one.
+- **Validation runs to completion before the control list is touched.** `parseLayout` builds
+  the whole list in memory and returns a rejection on the first problem, having mutated
+  nothing. `controls` is a `mutableStateListOf`, so a partially applied layout is not an
+  abstract concern — it would render, immediately, in whatever half-built state it was
+  abandoned in.
+
+Two consequences of the surrounding plumbing are worth knowing when reading a session log:
+
+- **A rejection is answered and then survived.** The app sends `LAYOUT_REJECTED <code>`,
+  keeps its own dashboard, and carries straight on to `REQUEST_STREAM` — so unless the
+  server sends `STOP`, the session continues and streams the dashboard the app has.
+- **A pushed layout arrives as a reconnect.** The server ends the session to re-lay-out it,
+  and the app comes back on its own 900ms later (`tcp.md` §5, Flow 5).
 
 ---
 
@@ -463,6 +534,11 @@ Recorded rather than guessed at:
   deliberately not specified here.
 - **Layout persistence on the app side.** Nothing is stored today. If the app ever caches the
   last applied layout, this document needs a rule for which wins on reconnect.
+- **Should a tile's local appearance survive a push?** The colour and label an operator sets
+  on the phone are wiped by the next layout, like every other local edit. Carrying them
+  across (keyed by control `id`) or adding `label`/`colour` to this schema are both
+  plausible, and neither is decided; the reserved `label` key is the obvious seam if the
+  server should ever own them.
 - **Multiple layouts / profiles.** The app's menu has a disabled "Profile management" entry
   with no design behind it. If profiles arrive, `name` is the seam — a layout would need an
   identifier stable across sessions, which `name` currently is not.

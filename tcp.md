@@ -1,8 +1,16 @@
 # Stream Negotiation Protocol: State Machine Definitions
 
-> **Status:** implemented on the app (client) side. The server side is not written yet.
-> This document is the contract between the two — every message name and byte offset below
-> is mirrored in `net/tcp/ProtocolMessages.kt` and `net/control/ControlSchema.kt`.
+> **Status: implemented on both sides.** The server exists — a Python 3 program
+> (`server-program`) living in `python-android-srv/python_server`, headless via `server.py`
+> or with a Qt window via `app.py`. Its own copies of this contract are
+> `connection_protocol.md` (the protocol) and `technical_specs.md` (its internals); where
+> this document and those disagree, they are the ones that describe running code on the
+> receiving end.
+>
+> This document remains the contract as the **app** implements it — every message name and
+> byte offset below is mirrored in `net/tcp/ProtocolMessages.kt` and
+> `net/control/ControlSchema.kt`. The server-authored dashboard that arrives mid-handshake
+> is specified separately, in `layout_description.md`.
 
 ## Network Definitions
 
@@ -40,7 +48,7 @@ framing because the control plane is low-rate and rarely used, and driving eithe
 | Server → App | `PORT <n>` | **The port the server actually allocated.** Any valid port; not a fixed value |
 | App → Server (**UDP**) | `TEST willzed` | Reachability probe on the allocated port |
 | Server → App | `PORT_CONFIRMED` | Test payload received |
-| Server → App | `PORT_FAILED [reason]` | Timed out or refused |
+| Server → App | `PORT_FAILED [reason]` | Timed out, refused, or a `SCHEMA` the server would not accept |
 | App → Server | `SCHEMA {json}` | Single-line JSON describing the data frame — see §4 |
 | Server → App | `SCHEMA_ACK` | Layout understood |
 | App → Server | `READY?` | Synchronization check |
@@ -63,6 +71,11 @@ The identity token `willzed` appears in exactly two places: the TCP `HELLO` and 
 | `SCHEMA` attempts | 3 total |
 | `READY?` attempts | 3 total |
 | Control frame interval | 16 ms (~60 Hz) |
+
+The server's windows are deliberately longer than the app's, so the server is never the side
+that gives up first during a burst of retries. For reference, from `connection_protocol.md`:
+10 s handshake reads, an 8 s window for the UDP test payload, and 5 s for the answer to
+`LAYOUT`.
 
 ---
 
@@ -100,10 +113,19 @@ The identity token `willzed` appears in exactly two places: the TCP `HELLO` and 
   sends `STOP` via TCP, closes its sockets, and returns strictly to `INITIAL_STATE`.
 * **`ORPHANED`**: Emergency state. If the TCP connection drops unexpectedly at any point, the
   app transitions here, stops sending UDP data, cleans up, and returns to `INITIAL_STATE`.
+  If the user still wants to be connected, it then **reconnects after 900ms**, up to 5
+  consecutive attempts. That bound matters: the same path is taken when the server has
+  genuinely gone away, and an unbounded retry would sit there burning battery against a host
+  that is not coming back. The counter resets as soon as a session reaches `STREAMING`.
 
 ---
 
 ## 3. server-program (Server) State Machine
+
+> Written before the server existed, and kept because it is the app's statement of what it
+> expects from the other end. The real implementation is `session.py` in
+> `python-android-srv/python_server`, described in its own `technical_specs.md` §4; it
+> follows the states below.
 
 * **`S_INITIAL_STATE`**: Listening for new TCP connections. No active sessions.
 * **`S_HELLO_RECEIVED`**: Received the handshake, validates the client (the payload must
@@ -114,9 +136,14 @@ The identity token `willzed` appears in exactly two places: the TCP `HELLO` and 
   (5–10 seconds) to cover the app's retries.
 * **`S_PORT_TIMEOUT`**: No `TEST_PAYLOAD` within the window. Sends `PORT_FAILED` via TCP,
   closes the UDP socket, and transitions to `S_TEARDOWN`.
+* **`S_LAYOUT_EXCHANGE`**: After `HELLO_ACK`, sends exactly one of `LAYOUT {json}` or
+  `NO_LAYOUT` — never silence, which costs the app a 5s stall on every connect — and waits
+  up to 5s for `LAYOUT_ACK` or `LAYOUT_REJECTED`. On a rejection it sends `STOP` rather than
+  stream against a screen it did not design. See `layout_description.md`.
 * **`S_SCHEMA_RECEIVED`**: Received the `SCHEMA` line. Parses the field layout, retains it for
-  the session, and replies `SCHEMA_ACK`. A schema it cannot parse should be answered with
-  `PORT_FAILED` and torn down rather than silently accepted.
+  the session, and replies `SCHEMA_ACK`. A schema it cannot parse — including one declaring a
+  `scale` other than 1 — is answered with `PORT_FAILED` and torn down rather than silently
+  accepted.
 * **`S_STREAM_READY`**: Received the `TEST_PAYLOAD` via UDP; sent `PORT_CONFIRMED` and is
   waiting for the app's schema and status query.
 * **`S_STREAMING`**: On receiving `READY?`, replies `READY` and transitions here to decode
@@ -140,20 +167,32 @@ Little-endian throughout, matching the OpenTrack frame so the whole app speaks o
 
 ### Fields
 
-Packed immediately after the header, in schema order, with **no padding and no tags**. Each
-control contributes one field, except a **thumbstick, which contributes two** (`x` then `y`) —
-which is why the schema is a flat list of *fields*, not of controls.
+Packed immediately after the header, in schema order, with **no padding and no tags**. A
+control is not always one field: a **thumbstick contributes two** (`x` then `y`) and a
+**sensor contributes three** (`yaw`, `pitch`, `roll`) — which is why the schema is a flat
+list of *fields*, not of controls.
 
-| Control | Format | Range |
-|---|---|---|
-| Thumbstick x, y | `i16` each | −100..100, **up and right positive** |
-| Slider | `i16` | the slider's own `min`..`max`, reported in the schema |
-| On/Off switch | `u8` | 0..1 |
-| Push button | `u8` | 0..1 |
-| 3-way switch | `i8` | −1..1 |
+| Control | Fields | Format | Range |
+|---|---|---|---|
+| Thumbstick x, y | 2 | `i16` each | each axis's own range, **default −256..256**, up and right positive |
+| Sensor yaw, pitch, roll | 3 | `i16` each | −32768..32767 — an axis position, **not degrees** |
+| Slider | 1 | `i16` | the slider's own `min`..`max`, reported in the schema |
+| On/Off switch | 1 | `u8` | 0..1 |
+| Push button | 1 | `u8` | 0..1 |
+| 3-way switch | 1 | `i8` | −1..1 |
+
+A thumbstick's two axes are configured **independently** (`xMin`/`xMax`, `yMin`/`yMax` in
+the layout), so the two fields of one stick may declare different bounds. A spring-return
+axis rests at the *centre* of its range, which is 0 only when the range is symmetric — the
+defaults are, deliberately.
 
 Field order is **by the owning control's numeric id, then by axis** — deterministic and
-reproducible, not dependent on list insertion order.
+reproducible, not dependent on list insertion order. A thumbstick is axis 0 = x, 1 = y; a
+sensor is axis 0 = yaw, 1 = pitch, 2 = roll.
+
+Nothing cosmetic reaches the wire. A control's on-tile label and background colour (set
+locally on the phone, `technical_data.md` §6) are invisible to this protocol: they change no
+field, no offset and no byte.
 
 ### The SCHEMA descriptor
 
@@ -164,8 +203,8 @@ of silently shifted values.
 ```json
 {"version":1,"byteOrder":"little","frameBytes":15,"headerBytes":4,"fieldCount":7,
  "fields":[
-  {"offset":4,"name":"thumb_1.x","numericId":0,"typeCode":1,"axis":0,"format":"i16","scale":1,"min":-100,"max":100},
-  {"offset":6,"name":"thumb_1.y","numericId":0,"typeCode":1,"axis":1,"format":"i16","scale":1,"min":-100,"max":100},
+  {"offset":4,"name":"thumb_1.x","numericId":0,"typeCode":1,"axis":0,"format":"i16","scale":1,"min":-256,"max":256},
+  {"offset":6,"name":"thumb_1.y","numericId":0,"typeCode":1,"axis":1,"format":"i16","scale":1,"min":-256,"max":256},
   {"offset":8,"name":"throttle_v","numericId":1,"typeCode":2,"axis":0,"format":"i16","scale":1,"min":-100,"max":100},
   {"offset":10,"name":"pitch_h","numericId":2,"typeCode":2,"axis":0,"format":"i16","scale":1,"min":-100,"max":100},
   {"offset":12,"name":"fire_btn","numericId":3,"typeCode":5,"axis":0,"format":"u8","scale":1,"min":0,"max":1},
@@ -174,11 +213,16 @@ of silently shifted values.
  ]}
 ```
 
-`scale` divides the raw integer to recover the real value. It is `1` everywhere today; it
-exists so a finer-grained control can be added later without a new frame version.
+`scale` divides the raw integer to recover the real value. It exists so a finer-grained
+control can be added later without a new frame version, but it is **reserved and must be
+1**: the app declares it and never applies it when packing, and the server rejects any
+schema declaring anything else rather than decoding every frame off by a constant factor.
+Four things have to change together, on both sides, before it can mean anything — see the
+note on `ControlField.scale` in `net/control/ControlSchema.kt` and §10.2 of the server's
+`technical_specs.md`.
 
-`typeCode` values: 0 placeholder, 1 thumbstick, 2 slider, 3 switch, 4 three-way, 5 button.
-These are fixed — do not renumber, and do not recycle a removed type's code.
+`typeCode` values: 0 placeholder, 1 thumbstick, 2 slider, 3 switch, 4 three-way, 5 button,
+6 sensor. These are fixed — do not renumber, and do not recycle a removed type's code.
 
 **Worked example.** The default layout produces a 15-byte frame. With sequence 258, thumb at
 (−100, 75), throttle 0, pitch −100, button pressed, switch off, 3-way south:
@@ -194,20 +238,22 @@ These are fixed — do not renumber, and do not recycle a removed type's code.
 
 ### Flow 1: The Happy Path
 1. **Handshake:** App connects TCP (`SAY_HELLO`) → Server accepts and ACKs (`S_HELLO_RECEIVED`).
-2. **Allocation:** App waits (`WAITING_PORT_OFFER`) → Server opens an available port and sends
-   it via TCP (`S_ALLOCATING_PORT`).
-3. **Testing:** Server listens on UDP (`S_WAITING_TEST_PAYLOAD`) → App fires UDP test packets
+2. **Layout:** Server sends `LAYOUT {json}` or `NO_LAYOUT` (`S_LAYOUT_EXCHANGE`) → App
+   validates it in full, applies it atomically, and answers `LAYOUT_ACK` (`APPLYING_LAYOUT`).
+3. **Allocation:** App sends `REQUEST_STREAM` and waits (`WAITING_PORT_OFFER`) → Server opens
+   an available port and sends it via TCP (`S_ALLOCATING_PORT`).
+4. **Testing:** Server listens on UDP (`S_WAITING_TEST_PAYLOAD`) → App fires UDP test packets
    (`PORT_TESTING`).
-4. **Confirmation:** Server catches a UDP packet, sends TCP `PORT_CONFIRMED`, and waits
+5. **Confirmation:** Server catches a UDP packet, sends TCP `PORT_CONFIRMED`, and waits
    (`S_STREAM_READY`) → App receives confirmation and stops testing.
-5. **Schema:** App sends `SCHEMA` (`SENDING_SCHEMA`) → Server parses and retains the layout,
+6. **Schema:** App sends `SCHEMA` (`SENDING_SCHEMA`) → Server parses and retains the layout,
    replies `SCHEMA_ACK` (`S_SCHEMA_RECEIVED`).
-6. **Synchronization Check:** App queries `READY?` (`STREAM_READY`) → Server replies `READY`
+7. **Synchronization Check:** App queries `READY?` (`STREAM_READY`) → Server replies `READY`
    and switches to data processing (`S_STREAMING`).
-7. **Streaming:** App receives the reply and streams frames over UDP (`STREAMING`).
+8. **Streaming:** App receives the reply and streams frames over UDP (`STREAMING`).
 
 ### Flow 2: Synchronization Timeout
-*(Assuming steps 1–5 succeeded)*
+*(Assuming steps 1–6 succeeded)*
 1. App asks `READY?` via TCP.
 2. *(Network delay or server lag causes a packet drop.)*
 3. 500ms passes. App sends query 2.
@@ -235,6 +281,18 @@ teardown, so the only way back is the full handshake. Holding a TCP socket open 
 backgrounded is not something Android honours reliably, and a half-dead connection is worse
 than none — the server would sit on an allocated port waiting for data that never arrives.
 
+### Flow 5: The Server Pushes a New Layout
+*(Assuming the system is in `STREAMING`)*
+1. The operator edits the dashboard on the PC and pushes it.
+2. **The server cannot re-lay-out a live session** — protocol v1 carries `LAYOUT` only
+   between `HELLO_ACK` and `REQUEST_STREAM` — so it ends the session instead.
+3. The app sees the TCP close, transitions to `ORPHANED`, and stops sending UDP.
+4. 900ms later it reconnects (up to 5 attempts) and the handshake replays from `SAY_HELLO`,
+   picking up the new dashboard at step 2 of Flow 1.
+
+The operator touches nothing on the phone; from their side it is one action on the PC. This
+is also why the reconnect exists at all — it is not only a recovery path.
+
 ---
 
 ## 6. Known Limitations
@@ -245,6 +303,13 @@ than none — the server would sit on an allocated port waiting for data that ne
   the server was told about must not change underneath it, so **editing the dashboard requires
   a reconnect to take effect.** Live re-negotiation on layout change is not implemented.
 * **A slider whose range is much narrower than 1 unit quantizes**, because values are sent as
-  rounded integers. The `scale` field exists to fix this without a frame version bump, but no
-  control currently sets it to anything but 1.
+  rounded integers. The same is true of a thumbstick axis given a narrow range. The `scale`
+  field exists to fix this without a frame version bump, but it is **reserved and inert on
+  both sides** — the app never applies it and the server rejects any value but 1, so a
+  fractional range cannot be routed around by declaring one.
+* **Pitch reaches only half its axis.** All three sensor axes use the same ±180° → full-scale
+  mapping, but Android's `getOrientation` gives pitch only ±90, so in normal use it spans
+  about ±16384 and never the ends. Deliberate: the alternatives are recorded in
+  `server_layout_desc.md` §3, and either remains available later without a frame-version
+  change, since only the declared `min`/`max` would move.
 * **Nothing authenticates.** `willzed` identifies, it does not authorize.
